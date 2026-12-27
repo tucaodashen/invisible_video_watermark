@@ -2,10 +2,6 @@ import sys
 import multiprocessing
 import warnings
 
-if sys.platform != 'win32':
-    multiprocessing.set_start_method('fork')
-
-
 class CommonPool(object):
     def map(self, func, args):
         return list(map(func, args))

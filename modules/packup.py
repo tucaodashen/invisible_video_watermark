@@ -1,4 +1,4 @@
-import datetime
+from datetime import datetime
 import os
 import zipfile
 from typing import Optional, List
@@ -57,7 +57,7 @@ def pack_files_to_zip(
         raise FileNotFoundError(f"以下文件不存在: {missing_files}")
 
     # 创建ZIP文件
-    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
+    with zipfile.ZipFile(zip_path, 'x', zipfile.ZIP_DEFLATED) as zipf:
         for file_path in file_paths:
             if preserve_structure:
                 # 保留完整路径结构

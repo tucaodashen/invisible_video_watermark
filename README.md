@@ -61,7 +61,7 @@ InvisibleVideoWatermarkNEXT 是一个功能强大的视频隐形水印处理工�
 - **多语言支持**：国际化界面支持
 
 ### 🔧 高级配置
-- **采样策略**：随机、全量、平均、心理视觉等多种采样方式
+- **采样策略**：随机、全量、平均、手动等多种采样方式
 - **码率控制**：CBR、VBR 等多种码率控制模式
 - **质量预设**：从超快到最佳质量的多档预设
 - **自定义参数**：丰富的参数调节选项
@@ -70,9 +70,10 @@ InvisibleVideoWatermarkNEXT 是一个功能强大的视频隐形水印处理工�
 
 ### 环境要求
 
-- **Python**：3.10 或更高版本
-- **操作系统**：Windows 10/11, Linux, macOS
-- **硬件**：推荐使用 NVIDIA GPU（支持 CUDA）
+- **Python** 建议使用 3.10 或 3.12。
+- **操作系统** 当前发布包仅面向 Windows x64。Linux x64 可从源码运行。macOS 源码安装建议 Intel 使用 13 以上、Apple Silicon 使用 14 以上，仍需原生验证。
+- **ARM64** 默认依赖中的 ONNX Runtime 1.22.1 缺少 Windows ARM64 原生包。Linux ARM64 的 PySide6 6.9.1 要求 glibc 2.39 或更高，部分依赖还需本地编译。
+- **运行环境**　使用 [uv](https://docs.astral.sh/uv/) 安装锁定依赖。Linux 桌面还需要 Qt 所用的系统图形库。
 
 ### 安装步骤
 
@@ -82,86 +83,57 @@ git clone https://github.com/tucaodashen/invisible_video_watermark.git
 cd invisible_video_watermark
 ```
 
-2. **创建虚拟环境**
+2. **锁定安装并启动**
+
 ```bash
-uv sync
+uv lock --check
+uv sync --locked
+uv run --locked python MainEntrance.py
 ```
 
+可在命令末尾传入一个或多个图片路径。首次启动会打开图片，已有实例则接收这些路径。请保留程序旁的 `assets/` 目录。可写的便携目录沿用程序旁的设置、预设和日志。安装目录只读或程序位于 macOS 应用包内时，改用 Qt 的 AppLocalDataLocation 用户目录，首次使用会创建默认设置。
 
-3**运行应用**
+在设置中打开日志查看器即可查看当前会话。主进程直接写入 logs/ 下的 UTF-8 文件，无需监听端口或启动日志服务。视频并行计算仍可使用子进程，二次启动传递文件使用 Qt 本机 IPC。
+
+默认使用 CPU。若要使用 CUDA，在 `uv sync --locked` 和 `uv run --locked` 的后面都加上 `--no-default-groups --group cuda`。Windows DirectML 使用 `--no-default-groups --group directml`。三个 ONNX Runtime 后端互斥，GPU 还需要匹配的驱动及运行库。
+
+3. **验证安装**
+
 ```bash
-uv run MainEntrance.py
+uv run --locked python -m pytest -q
 ```
 
-### 首次运行
+### 恢复文件和更新
 
-应用启动时会自动检查：
-- 必需的 assets 文件夹是否存在
-- 端口 1165 和 9999 是否可用
+- 视频恢复时一并拖入视频和对应的 `*.recover.json`。手工采样从第 0 帧开始。恢复时默认只分析记录的采样帧，也可勾选搜索全部视频帧。输出文件已存在时请选择新目录。
+- 图片可将参数写入 EXIF，或单独保存为同名 JSON。EXIF、恢复文件和预设可能包含恢复密码，请妥善保管。分享图片时若需保密，请使用外部 JSON，并单独保管 JSON。
+- 主程序不再加载 Pickle。仅对自己确认可信的历史文件使用下列离线命令。转换器只支持已知枚举与基础数据结构，遇到不支持的对象会拒绝转换。请保留原文件。
+- Windows 更新仅接受 GitHub Release 附带 SHA-256 的 `Windows_amd64.zip`。校验后解压到新目录，保留当前安装，按提示从新目录启动。摘要用于检查下载完整性，未提供独立发布者签名。
 
-确保满足这些条件后，应用将显示启动画面并进入主界面。
+```bash
+uv run --locked python -m modules.migrate_legacy preset/114.pickle preset/114.json
+uv run --locked python -m modules.migrate_legacy recover.pkl embedded.recover.json --video embedded.mp4
+```
 
 ## 编译并发布
 
-### 编译步骤
-
-#### 使用自动脚本(推荐)
-1. **确保项目目录结构正确**
-   - 项目根目录下包含 `MainEntrance.py`、`requirements.txt`、`pyproject.toml` 等必要文件
-   - `assets/` 文件夹包含必要的资源文件
-
-2. **运行编译脚本**
-```bash
-cd make
-./compile.bat
-```
-
-3. **编译完成**
-   - 编译后的可执行文件将在 `Release/` 目录下生成
-   - 包含所有依赖项和资源文件
-#### 手动编译
-1. **同步环境**
-```bash
-uv sync
-```
-
-2. **编译更新程序**
-```bash
-uv run python -m nuitka --standalone --show-memory --output-filename="AobaUpdater" --main="./updater/aoba_updater.py" --windows-icon-from-ico="./make/aoba.ico" --company-name="PraySoftware" --product-name="AobaUpdater" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="SoftwareUpdater" --onefile --remove-output
-```
-
-3. **编译日志记录器**
-```bash
-uv run python -m nuitka --standalone --show-memory --output-filename="LogServer" --main="./LogServer/main.py" --company-name="PraySoftware" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="NetworkLogger" --onefile --remove-output --product-name="LogServer"
-```
-
-4.**编译主程序**
-- 下载[Upx](https://github.com/upx/upx/releases)压缩包并解压到`make/upx/`目录下
-```bash
-uv run python -m nuitka --standalone --show-memory --output-filename="IVW_Omicron" --main="./MainEntrance.py" --company-name="PraySoftware" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="InvisivleWatermarkMaker" --remove-output --product-name="IVWNext" --output-dir="output" --report="compile_log" --windows-icon-from-ico="./make/pw.ico" --enable-plugins="pyside6","upx" --lto=yes --upx-binary="./make/upx/upx.exe"
-```
-5,**准备资源文件**
-- 将`assets/`文件夹复制到`output/MainEntrance.dist/`目录下
-- 将`preset/`文件夹复制到`output/MainEntrance.dist/`目录下
-- 将`dumps/`文件夹复制到`output/MainEntrance.dist/`目录下
-- 将`logs/`文件夹复制到`output/MainEntrance.dist/`目录下
-- 将`download/`文件夹复制到`output/MainEntrance.dist/`目录下
-- 将`AobaUpdater.exe`文件复制到`output/MainEntrance.dist/`目录下
-- 将`LogServer.exe`文件复制到`output/MainEntrance.dist/`目录下
-
-6,**打包发布**
-- 将`output/MainEntrance.dist/`目录下的所有文件压缩为`IVWNext.zip`
-- 发布`IVWNext.zip`文件
+使用 `.github/workflows/auto_release.yml` 手动触发 Windows 构建。工作流先检查锁文件和 CPU 后端，运行测试，再用 Nuitka 打包主程序及资源。发布包根目录需包含 `IVW_Omicron.exe` 与 `assets/`。源码运行和新版更新均不依赖单独的日志服务器或更新程序。
 
 ## 📖 使用指南
 
-### 基本操作流程
+### 编码工作区
 
-1. **添加文件**：点击"添加文件"按钮选择要处理的视频
-2. **选择算法**：根据需求选择合适的水印算法
-3. **设置参数**：配置水印内容、密码等参数
-4. **开始处理**：点击"开始处理"按钮
-5. **查看结果**：处理完成后查看输出文件
+1. 在左上角的媒体浏览器中选择素材，双击或拖入右上角的队列。也可以按 Ctrl+O 选择文件。
+2. 要使用预设，先选中素材，再双击左下角的预设。内置预设提供 MP4、MOV 和 MKV 三种 H.264 输出组合。自定义预设会保存算法参数，应用时再填写水印内容和输出目录。
+3. 在设置窗口确认水印、采样、编码及输出参数，点击「添加到队列」。双击等待中任务的输出路径可更改目录。
+4. 点击队列右上角的绿色三角形或按 Ctrl+Enter 启动。右下角显示当前处理帧和任务进度。导出完成后可打开输出目录，按 Ctrl+R 提取水印。
+5. 拖动面板之间的分隔条可调整大小。「窗口」菜单可以重置布局。
+
+### 媒体依赖
+
+媒体探测、解码、编码、音轨封装和输出校验均在进程内通过 PyAV 完成。应用不再调用、下载或安装 ffmpeg 和 ffprobe 命令。PyAV 的预编译包仍使用 FFmpeg 动态库，源码构建 PyAV 时需按其文档配置开发库。
+
+CPU 默认使用 libx264，采用 YUV 4:4:4 保留水印细节。部分硬件播放器对该像素格式支持有限。MP4 和 MOV 复制 AAC 音轨，其他音轨转为 AAC。MKV 尝试直接复制音轨。可用的编码器取决于 PyAV 构建，硬件加速还需要兼容的显卡和驱动。
 
 #### 采样器相关
 ##### 采样方式
@@ -185,7 +157,7 @@ uv run python -m nuitka --standalone --show-memory --output-filename="IVW_Omicro
 #### 预设管理
 - 保存常用参数组合为预设
 - 快速应用预设到新文件
-- 预设导入/导出功能
+- 自定义预设保存为 preset/ 下的 JSON 文件
 
 ## 🏗️ 技术架构
 
@@ -207,8 +179,7 @@ InvisibleVideoWatermarkNEXT/
 │   └── log_client.py     # 日志系统
 ├── assets/               # 资源文件
 ├── preset/               # 预设配置
-├── LogServer.exe          # 日志服务器
-├── AobaUpdater.exe          # 自动更新程序
+├── updater/              # 校验与解压更新包
 └── MainEntrance.py       # 程序入口
 ```
 
@@ -220,7 +191,7 @@ InvisibleVideoWatermarkNEXT/
 - **深度学习**：基于神经网络的鲁棒水印
 
 #### 视频处理
-- **FFmpeg 集成**：高性能视频编解码
+- **PyAV** 在进程内完成视频编解码和音轨封装
 - **PyAV**：Python 视频处理库
 - **OpenCV**：计算机视觉算法支持
 
@@ -256,7 +227,6 @@ InvisibleVideoWatermarkNEXT/
 - **多进程**：最好设置为自己CPU的物理核心数，超出物理核心数的进程不会带来显著提升。在使用RivaGan算法时，不建议使用过多进程，容易造成卡死。
 - **水印内容**：建议水印内容为文本或图片，避免使用复杂字符或特殊字体，而且不要太长或太大。
 - **输出**：不要设置太低的码率，如果你不知道自己在调节什么，就不要动默认参数。
-- **FFmpeg**：如果自动下载的FFmpeg下载失败，那么你可以自己下载并解压到根目录下或者将FFmpeg和FFprobe添加到环境变量中。
 - **不要多开**：不要同时运行多个实例，否则会导致资源冲突。
 
 

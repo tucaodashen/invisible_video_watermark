@@ -1,6 +1,7 @@
 """
 Unit tests for GenerateVideo.py boolean logic fixes.
 """
+
 import sys
 import os
 import pytest
@@ -11,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # ---------------------------------------------------------------------------
 # Test: Boolean operator precedence fixes
 # ---------------------------------------------------------------------------
+
 
 class MockEncoder:
     AMD_H264 = "amd_h264"
@@ -60,6 +62,7 @@ def test_non_amd_encoder_tune_included():
 # Test: NV encoder tune check fix
 # ---------------------------------------------------------------------------
 
+
 def test_tune_check_old_bug():
     """OLD bug: enum values in OR branch are truthy, always True."""
     tune = MockTune.NV_AV1_LL
@@ -83,6 +86,7 @@ def test_tune_check_fixed():
 # ---------------------------------------------------------------------------
 # Test: Two-pass operator precedence fix
 # ---------------------------------------------------------------------------
+
 
 def test_two_pass_old_bug():
     """OLD bug: operator precedence bypasses two_pass and VBR checks."""
@@ -145,14 +149,11 @@ def test_two_pass_wrong_encoder():
 
 
 # ---------------------------------------------------------------------------
-# Test: ffmpeg path without .exe
-# ---------------------------------------------------------------------------
+def test_required_codecs():
+    from modules.GenerateVideo import available
 
-def test_ffmpeg_path_no_exe():
-    """ffmpeg_path should not hardcode .exe for cross-platform compatibility."""
-    ffmpeg_path = "ffmpeg"
-    assert ffmpeg_path == "ffmpeg"
-    assert ffmpeg_path != "ffmpeg.exe"
+    assert available("libx264") and available("aac")
+    assert not available("nonexistent_encoder")
 
 
 if __name__ == "__main__":

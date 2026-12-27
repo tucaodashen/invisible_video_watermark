@@ -1,7 +1,5 @@
 import numpy as np
 import cv2
-import os
-import time
 import onnxruntime as ort
 
 def create_onnx_session(model_path, device_id=0):
@@ -17,14 +15,8 @@ def create_onnx_session(model_path, device_id=0):
 
     session = ort.InferenceSession(model_path, providers=providers)
 
-    print(f"Using providers: {session.get_providers()}")
+
     return session
-
-
-
-enc_mod = create_onnx_session('assets/checkpoints/rivagan/rivagan_encoder.onnx')
-dec_mod = create_onnx_session('assets/checkpoints/rivagan/rivagan_decoder.onnx')
-
 
 
 
@@ -43,8 +35,12 @@ class RivaWatermark(object):
     def loadModel(cls):
         if RivaWatermark.encoder and RivaWatermark.decoder:
             return
-        RivaWatermark.encoder = enc_mod
-        RivaWatermark.decoder = dec_mod
+        from pathlib import Path
+        root = Path("assets/checkpoints/rivagan")
+        if not root.is_dir():
+            root = Path(__file__).resolve().parents[2] / root
+        RivaWatermark.encoder = create_onnx_session(str(root / "rivagan_encoder.onnx"))
+        RivaWatermark.decoder = create_onnx_session(str(root / "rivagan_decoder.onnx"))
 
     def encode(self, frame):
         if not RivaWatermark.encoder:

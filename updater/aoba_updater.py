@@ -1,62 +1,74 @@
-import shutil
+"""Stage a verified release beside the current application. Never erase the old install."""
+
+import argparse
+import hashlib
 import os
+from pathlib import Path, PureWindowsPath
+import re
+import shutil
+import stat
+import sys
+import tempfile
 import zipfile
-import tarfile
-DOWNLOAD_DIR = "downloads"  # 文件下载存放的目录
-EXTRACTION_DIR = "./"  # 文件解压到的目标目录
-def extract_archive(file_path, destination_dir):
-    """
-    根据文件后缀解压文件到指定目录。
-    """
-    # 确保解压目录存在
-    os.makedirs(destination_dir, exist_ok=True)
-    print(f"\n🚀 准备将文件解压到目录: {destination_dir}")
-
-    try:
-        if file_path.endswith('.zip'):
-            # 处理 .zip 文件
-            with zipfile.ZipFile(file_path, 'r') as zip_ref:
-                zip_ref.extractall(destination_dir)
-            print("✅ .zip 文件解压成功。")
-
-        elif file_path.endswith('.tar.gz') or file_path.endswith('.tgz'):
-            # 处理 .tar.gz 文件
-            with tarfile.open(file_path, 'r:gz') as tar_ref:
-                tar_ref.extractall(destination_dir)
-            print("✅ .tar.gz 文件解压成功。")
-
-        else:
-            print(f"⚠️ 文件 {os.path.basename(file_path)} 不是支持的压缩格式 (.zip, .tar.gz)，跳过解压。")
-            return False
-
-        return True
-
-    except (zipfile.BadZipFile, tarfile.ReadError) as e:
-        print(f"❌ 解压文件时发生错误: 压缩包可能已损坏或格式不正确。错误信息: {e}")
-        return False
-    except Exception as e:
-        print(f"❌ 解压过程中发生未知错误: {e}")
-        return False
 
 
-def pre_process():
-    exclude_dic = ["FFmpeg","preset","config.json","AobaUpdater.exe","AobaUpdater","aoba_updater.py","download","lua_script"]
-    file_list = os.listdir("./")
-    for i in file_list:
-        if i not in exclude_dic:
-            if os.path.isdir(i):
-                shutil.rmtree(i)
-            else:
-                os.remove(i)
+def verify(stream, digest):
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
+        raise ValueError("缺少发布包 SHA-256")
+    sha = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        sha.update(chunk)
+    if "sha256:" + sha.hexdigest() != digest:
+        raise ValueError("发布包校验失败")
+    stream.seek(0)
 
-def update():
-    # 执行所有操作
-    pre_process()
-    extract_archive("download/archive.zip", "./")
-    os.remove("download/archive.zip")
-    if os.path.exists("download/AobaUpdater.exe"):
-        os.remove("download/AobaUpdater.exe")
+
+def update(archive, digest, *, root=None):
+    root = Path(root or Path(sys.argv[0]).resolve().parent).resolve()
+    target = root / ("IVW-" + digest[-16:])
+    with open(archive, "rb") as stream:
+        verify(stream, digest)
+        if target.exists():
+            raise FileExistsError(target)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".ivw-") as tmp:
+            stage = Path(tmp) / "release"
+            stage.mkdir()
+            with zipfile.ZipFile(stream) as package:
+                for item in package.infolist():
+                    path = PureWindowsPath(item.filename)
+                    if (
+                        path.anchor
+                        or ".." in path.parts
+                        or ":" in item.filename
+                        or stat.S_ISLNK(item.external_attr >> 16)
+                        or any(
+                            p.endswith((" ", ".")) or PureWindowsPath(p).is_reserved()
+                            for p in path.parts
+                        )
+                    ):
+                        raise ValueError("非法更新路径")
+                    dest = stage.joinpath(*path.parts)
+                    if item.is_dir():
+                        dest.mkdir(parents=True, exist_ok=True)
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with package.open(item) as source, dest.open("xb") as out:
+                        shutil.copyfileobj(source, out)
+            if not ((stage / "IVW_Omicron.exe").is_file() and (stage / "assets").is_dir()):
+                raise ValueError("发布包缺少程序或资源")
+            for name in ("setting.json", "preset"):
+                src = root / name
+                if src.is_file():
+                    shutil.copy2(src, stage / name)
+                elif src.is_dir():
+                    shutil.copytree(src, stage / name, dirs_exist_ok=True)
+            os.rename(stage, target)
+    return target
+
 
 if __name__ == "__main__":
-    update()
-
+    parser = argparse.ArgumentParser()
+    parser.add_argument("archive")
+    parser.add_argument("digest")
+    args = parser.parse_args()
+    print(update(args.archive, args.digest))

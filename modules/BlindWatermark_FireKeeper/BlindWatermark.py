@@ -25,7 +25,7 @@ class watermark():
         #分块并DCT
         shape0_int,shape1_int = int(img_shape[0]/self.block_shape[0]),int(img_shape[1]/self.block_shape[1])
         if not shape0_int*shape1_int>=self.wm_shape[0]*self.wm_shape[1]:
-            print("水印的大小超过图片的容量")
+            raise ValueError("水印的大小超过图片的容量")
         self.part_shape = (shape0_int*self.block_shape[0],shape1_int*(self.block_shape[1]))
         self.block_add_index0,self.block_add_index1 = np.meshgrid(np.arange(shape0_int),np.arange(shape1_int))
         self.block_add_index0,self.block_add_index1 = self.block_add_index0.flatten(),self.block_add_index1.flatten()
@@ -125,7 +125,7 @@ class watermark():
         self.init_block_add_index(self.ha_Y.shape)
 
         self.wm_flatten = self.wm.flatten()
-        if self.random_seed_wm:
+        if self.random_seed_wm is not None:
             self.random_wm = np.random.RandomState(self.random_seed_wm)
             self.random_wm.shuffle(self.wm_flatten)
 
@@ -137,7 +137,7 @@ class watermark():
         self.init_block_add_index(self.ha_Y.shape)
 
         self.wm_flatten = self.wm.flatten()
-        if self.random_seed_wm:
+        if self.random_seed_wm is not None:
             self.random_wm = np.random.RandomState(self.random_seed_wm)
             self.random_wm.shuffle(self.wm_flatten)
 
@@ -309,10 +309,10 @@ class watermark():
         ha_V_block = np.lib.stride_tricks.as_strided(ha_V.copy(),ha_block_shape,strides)
 
 
-        extract_wm   = np.array([])
-        extract_wm_Y = np.array([])
-        extract_wm_U = np.array([])
-        extract_wm_V = np.array([])
+        size = self.wm_shape[0] * self.wm_shape[1]
+        if size <= 0 or size > self.length:
+            raise ValueError("Invalid watermark dimensions")
+        extract_wm, extract_wm_Y, extract_wm_U, extract_wm_V = np.empty((4, size))
         self.random_dct = np.random.RandomState(self.random_seed_dct)
 
         index = np.arange(self.block_shape[0]*self.block_shape[1])
@@ -325,10 +325,10 @@ class watermark():
 
             #else情况是对循环嵌入的水印的提取
             if i<self.wm_shape[0]*self.wm_shape[1]:
-                extract_wm   = np.append(extract_wm,wm)
-                extract_wm_Y = np.append(extract_wm_Y,wm_Y)
-                extract_wm_U = np.append(extract_wm_U,wm_U)
-                extract_wm_V = np.append(extract_wm_V,wm_V)
+                extract_wm[i] = wm
+                extract_wm_Y[i] = wm_Y
+                extract_wm_U[i] = wm_U
+                extract_wm_V[i] = wm_V
             else:
                 times = int(i/(self.wm_shape[0]*self.wm_shape[1]))
                 ii = i%(self.wm_shape[0]*self.wm_shape[1])
@@ -413,10 +413,10 @@ class watermark():
         ha_U_block = np.lib.stride_tricks.as_strided(ha_U.copy(), ha_block_shape, strides)
         ha_V_block = np.lib.stride_tricks.as_strided(ha_V.copy(), ha_block_shape, strides)
 
-        extract_wm = np.array([])
-        extract_wm_Y = np.array([])
-        extract_wm_U = np.array([])
-        extract_wm_V = np.array([])
+        size = self.wm_shape[0] * self.wm_shape[1]
+        if size <= 0 or size > self.length:
+            raise ValueError("Invalid watermark dimensions")
+        extract_wm, extract_wm_Y, extract_wm_U, extract_wm_V = np.empty((4, size))
         self.random_dct = np.random.RandomState(self.random_seed_dct)
 
         index = np.arange(self.block_shape[0] * self.block_shape[1])
@@ -429,10 +429,10 @@ class watermark():
 
             # else情况是对循环嵌入的水印的提取
             if i < self.wm_shape[0] * self.wm_shape[1]:
-                extract_wm = np.append(extract_wm, wm)
-                extract_wm_Y = np.append(extract_wm_Y, wm_Y)
-                extract_wm_U = np.append(extract_wm_U, wm_U)
-                extract_wm_V = np.append(extract_wm_V, wm_V)
+                extract_wm[i] = wm
+                extract_wm_Y[i] = wm_Y
+                extract_wm_U[i] = wm_U
+                extract_wm_V[i] = wm_V
             else:
                 times = int(i / (self.wm_shape[0] * self.wm_shape[1]))
                 ii = i % (self.wm_shape[0] * self.wm_shape[1])

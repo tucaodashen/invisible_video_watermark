@@ -1,22 +1,26 @@
 from functools import lru_cache
 import cpuinfo
-from BasicSystem.log_client import setup_logger, get_logger
+from BasicSystem.log_client import get_logger
 
-setup_logger(default_tags="pltform", enable_udp=True, enable_console=True)
-logger = get_logger()
+logger = get_logger("pltform")
 
 
 def get_nvidia_gpu():
+    import shutil
+    import subprocess
+
+    executable = shutil.which("nvidia-smi")
+    if not executable:
+        return {}
     try:
-        import subprocess
-        # 尝试运行 nvidia-smi 获取显卡名称
-        cmd = "nvidia-smi --query-gpu=name --format=csv,noheader"
-        output = subprocess.check_output(cmd, shell=True).decode().strip()
-        if output:
-            return {output: "nvidia"}
-    except Exception:
-        pass
-    return {}
+        output = subprocess.check_output(
+            [executable, "--query-gpu=name", "--format=csv,noheader"],
+            stderr=subprocess.DEVNULL, text=True, timeout=3,
+        )
+        return {name.strip(): "nvidia" for name in output.splitlines() if name.strip()}
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return {}
+
 
 @lru_cache(maxsize=1)
 def get_render_devices():

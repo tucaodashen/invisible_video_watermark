@@ -1,3 +1,4 @@
+from BasicSystem.paths import data_path
 import time
 import uuid
 import os
@@ -6,15 +7,14 @@ import psutil
 import json
 from pathlib import Path
 from enum import Enum
-from BasicSystem.log_client import setup_logger, get_logger
+from BasicSystem.log_client import get_logger
 
-setup_logger(default_tags="VirtualFileSystem", enable_udp=True, enable_console=True)
-logger = get_logger()
+logger = get_logger("VirtualFileSystem")
 logger.debug("Import over")
 
 from BasicSystem.const import File_Return_Type
 
-base_path = Path.cwd() / "WorkPath"
+base_path = data_path("WorkPath")
 base_path.mkdir(parents=True, exist_ok=True)
 logger.success(f"Base path: {base_path} has been created")
 
@@ -23,6 +23,7 @@ class WorkSpace:
     def __init__(self):
         self.mapping_list = {}
         self.identifys = {}
+        self._owned = set()
 
     """
     Functions related to work space management.
@@ -40,6 +41,7 @@ class WorkSpace:
             self.add_mapping({name: s_uuid})
 
         os.mkdir(f"{base_path}/{s_uuid}")
+        self._owned.add(s_uuid)
         logger.success(f"Workspace {name} has been created")
 
     def clone_workspace(self, name,new_name):
@@ -54,7 +56,10 @@ class WorkSpace:
     def destroy_workspace(self, name):
         try:
             c_uuid = self.mapping_list[name]
-            shutil.rmtree(f"{base_path}/{c_uuid}")
+            if c_uuid not in self._owned:
+                raise ValueError("非本任务创建的工作目录")
+            shutil.rmtree(base_path / str(c_uuid))
+            self._owned.remove(c_uuid)
             del self.mapping_list[name]
         except KeyError as ke:
             logger.error(f"Workspace name {name} does not exist.Details: {ke}")
@@ -62,9 +67,10 @@ class WorkSpace:
             logger.error(f"Unknown error: {e}")
         logger.debug(f"Workspace {name} has been destroyed")
 
-    def after_processing(self): # 完成后删除所有目录
-        shutil.rmtree(base_path)
-        logger.debug(f"Base path: {base_path} has been deleted")
+    def after_processing(self):
+        for name, identifier in list(self.mapping_list.items()):
+            if identifier in self._owned:
+                self.destroy_workspace(name)
 
     def add_mapping(self, mapping):
         # 检查所有键是否已存在
@@ -211,7 +217,8 @@ class WorkSpace:
             shutil.rmtree(os.path.join(base_path, str(self.mapping_list[work_space]), path))
             logger.debug(f"File {path} has been moved to {target}")
         except OSError as e:
-            logger.error(f"OS Error: {str(e)}")
+            logger.error("Workspace copy failed")
+            raise
 
     def import_file(self,work_space,path,target):
         try:
@@ -221,7 +228,8 @@ class WorkSpace:
                 shutil.copy(str(path),os.path.join(base_path,str(self.mapping_list[work_space]), target))
             logger.debug(f"File {path} has been imported to {target}")
         except OSError as e:
-            logger.error(f"OS Error: {str(e)}")
+            logger.error("Workspace copy failed")
+            raise
 
 
     def export_file(self,work_space,path,target):
@@ -232,7 +240,8 @@ class WorkSpace:
                 shutil.copy(os.path.join(base_path, str(self.mapping_list[work_space]), path),str(os.path.join(target)))
             logger.debug(f"File {path} has been exported to {target}")
         except OSError as e:
-            logger.error(f"OS Error: {str(e)}")
+            logger.error("Workspace copy failed")
+            raise
 
 
 def test():

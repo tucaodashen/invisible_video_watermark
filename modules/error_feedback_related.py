@@ -1,5 +1,4 @@
 import datetime
-import hashlib
 import io
 import os
 import platform
@@ -7,55 +6,35 @@ import re
 import shutil
 import socket
 import tarfile
-import time
 
 import psutil
-import wmi
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import zstandard as zstd
-from copy import deepcopy
 
-temple_path = "./error_packup"
-
-def pack_error(error_list,is_device_info = False,output_path="./"):
-    if os.path.exists(temple_path):
-        shutil.rmtree(temple_path)
-    os.mkdir(temple_path)
-    log_list = []
-    dump_list = []
-    stack_list = []
-    for i in error_list:
-        if i[2] not in stack_list:
-            stack_list.append({i[0]:i[2]})
-        if i[4] not in log_list:
-            log_list.append(i[4])
-        for ia in i[3]:
-            if ia not in dump_list:
-                dump_list.append(ia)
-    os.mkdir(os.path.join(temple_path, "log"))
-    os.mkdir(os.path.join(temple_path, "dump"))
-    os.mkdir(os.path.join(temple_path, "stack"))
-    for du in dump_list:
-        shutil.copy2(os.path.join("./dumps",du), os.path.join(temple_path, "dump"))
-    for lg in log_list:
-        shutil.copy2(lg, os.path.join(temple_path, "log"))
-    for st in stack_list:
-        timestamp = int(time.time())
-        error_hash = hashlib.md5(str(list(st.keys())[0]).encode()).hexdigest()[:8]
-        # 清理错误消息用于文件名
-        clean_msg = re.sub(r'[<>:"/\\|?*]', '_', str(list(st.keys())[0])[:50])
-        file_name = f'{timestamp}_{error_hash}_{clean_msg}.txt'
-        with open(os.path.join(temple_path, "stack", file_name), "w") as f:
-            f.write(list(st.values())[0])
-    check_list = deepcopy(error_list)
-    with open(os.path.join(temple_path, "check.txt"), "w") as f:
-        for i in check_list:
-            f.write(f"{i[0]},{i[1]},{i[2]},{i[3]},{i[4]}\n")
-    if is_device_info:
-        with open(os.path.join(temple_path, "device.txt"), "w") as f:
-            f.write(str(get_windows_system_info_for_report()))
-    compress_dir_to_zst_memory(temple_path,output_path)
-    shutil.rmtree(temple_path)
-    os.mkdir(temple_path)
+def pack_error(error_list,is_device_info=False,output_path="./"):
+    # Do not include free-form exception messages, source lines or arbitrary log payloads.
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp)/"diagnostics"
+        folder.mkdir()
+        for index,(_,level,stack,dumps,log) in enumerate(error_list):
+            lines = [level]
+            for filename,number,func in re.findall(r'File "([^"]+)", line (\d+), in (\w+)',stack):
+                lines.append(f"{Path(filename).name} {number} {func}")
+            (folder/f"error-{index}.txt").write_text("\n".join(lines),encoding="utf8")
+            if log and Path(log).is_file():
+                with open(log,encoding="utf8",errors="replace") as src, (folder/"events.txt").open("w") as out:
+                    for line in src:
+                        match = re.match(r"[\d.: -]+\| *(DEBUG|INFO|WARNING|ERROR|CRITICAL|SUCCESS) *\| *[\w.]+",line)
+                        if match:
+                            print(match[0],file=out)
+            for name in dumps:
+                path = Path("dumps")/Path(name).name
+                if path.is_file() and not path.is_symlink() and path.suffix==".dump":
+                    shutil.copy2(path,folder/path.name)
+        if is_device_info:
+            (folder/"device.txt").write_text(str(get_windows_system_info_for_report()),encoding="utf8")
+        compress_dir_to_zst_memory(str(folder),str(output_path))
 
 
 def compress_dir_to_zst_memory(source_dir, output_file, compression_level=22):
@@ -103,6 +82,7 @@ def get_windows_system_info_for_report():
 
     try:
         # 初始化 WMI 客户端
+        import wmi
         c = wmi.WMI()
     except Exception as e:
         return {"Error": f"无法初始化 WMI：{e}. 请确保已安装 wmi 库。"}

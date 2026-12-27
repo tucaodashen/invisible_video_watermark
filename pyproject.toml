@@ -1,11 +1,11 @@
 [project]
 name = "invisiblevideowatermarknext"
-version = "0.1.0"
+version = "0.3.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "argparse>=1.4.0",
+    "requests>=2.32",
     "av>=16.0.1",
     "coredumpy==0.4.3",
     "datasketch>=1.6.5",
@@ -14,7 +14,6 @@ dependencies = [
     "fake-useragent>=2.2.0",
     "faker>=37.5.3",
     "fastapi>=0.116.1",
-    "ffmpeg-python>=0.2.0",
     "fs>=2.4.16",
     "fsspec>=2025.7.0",
     "google-api-python-client>=2.189.0",
@@ -27,13 +26,9 @@ dependencies = [
     "lupa>=2.5",
     "markdown>=3.10.2",
     "matplotlib>=3.10.7",
-    "moviepy>=2.2.1",
     "nuitka>=2.7.12",
     "numba>=0.62.1",
     "numpy>=2.2.6",
-    "onnxruntime>=1.22.1",
-    "onnxruntime-directml>=1.23.0; sys_platform == 'win32'",
-    "onnxruntime-gpu>=1.23.2",
     "opencv-python>=4.12.0.88",
     "piexif>=1.1.3",
     "pillow>=11.3.0",
@@ -42,7 +37,6 @@ dependencies = [
     "py-cpuinfo>=9.0.0",
     "pyadl>=0.1; sys_platform == 'win32'",
     "pyanime4k>=3.1.0",
-    "pyaudio>=0.2.14",
     "pyinstaller>=6.14.2",
     "pyoxidizer>=0.24.0",
     "pyqtdarktheme>=2.1.0",
@@ -74,3 +68,12 @@ default = true
  
 [tool.uv.pip]
 index-url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple"
+
+[dependency-groups]
+cpu = ["onnxruntime>=1.22.1"]
+cuda = ["onnxruntime-gpu>=1.23.2"]
+directml = ["onnxruntime-directml>=1.23.0; sys_platform == 'win32'"]
+
+[tool.uv]
+default-groups = ["cpu"]
+conflicts = [[{ group = "cpu" }, { group = "cuda" }, { group = "directml" }]]

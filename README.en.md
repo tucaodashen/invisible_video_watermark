@@ -4,7 +4,7 @@
 
 ![Logo](readme/Splash_Nano.png)
 
-A GUI-based invisible video watermarking application for content protection, attribution, and watermark extraction. Built with Python, PySide6, FFmpeg, and multiple watermark algorithms.
+A GUI-based invisible video watermarking application for content protection, attribution, and watermark extraction. Built with Python, PySide6, PyAV, and multiple watermark algorithms.
 
 ## Features
 
@@ -19,7 +19,7 @@ Watermark robustness varies with compression, codec, video content, and settings
 
 ## Requirements
 
-Python 3.10+, [uv](https://docs.astral.sh/uv/), and a supported FFmpeg installation. Some GPU features have additional hardware, driver, or platform requirements.
+Python 3.10+ and [uv](https://docs.astral.sh/uv/). Some GPU features have additional hardware, driver, or platform requirements.
 
 ## Run from source
 
@@ -30,14 +30,14 @@ uv sync
 uv run MainEntrance.py
 ```
 
-At startup, the application checks for assets and availability of ports 1165 and 9999. If automatic FFmpeg installation fails, supply FFmpeg/FFprobe yourself or add them to PATH.
+Keep the assets directory beside the application. PyAV processes media in the application using FFmpeg libraries. No separate ffmpeg or ffprobe command is downloaded, installed or required. CPU encoding uses libx264 and YUV 4:4:4, which some hardware players do not support.
 
 ## Basic workflow
 
-1. Add one or more videos.
+1. Drag videos from the media browser into the queue or select them and double-click a preset.
 2. Choose a text or image watermark algorithm.
 3. Configure watermark data, sampling, output encoding, and other relevant parameters.
-4. Start processing and inspect the generated output.
+4. Press Ctrl+Enter to start the queue and monitor the current frame in the encoding panel.
 5. Use the extraction workflow to test the watermark against the intended distribution pipeline.
 
 Frame sampling options include random, full, average, and manually specified modes. Avoid unnecessarily low output bitrate, and do not run multiple application instances simultaneously because of resource conflicts.

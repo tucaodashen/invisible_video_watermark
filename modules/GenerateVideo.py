@@ -1,458 +1,336 @@
-import json
-import os
-import subprocess
-import uuid
-from BasicSystem.const import Encoder, BitRateControl, FFmpegTune, FFmpegPreset
-import sys
-from BasicSystem.log_client import setup_logger,get_logger
-setup_logger(default_tags="GenerateVideo", enable_udp=True, enable_console=True)
-logger = get_logger()
+"""In-process media inspection, encoding, interleaving and verification."""
+
+from contextlib import suppress, nullcontext
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
+import re
+
+import av
+
+from BasicSystem.const import Encoder, BitRateControl, FFmpegTune
+
+CLOCK = Fraction(1, 90000)
+CODECS = {
+    Encoder.X264: "libx264",
+    Encoder.Resolume_DXV: "dxv",
+    Encoder.NVIDIA_H264: "h264_nvenc",
+    Encoder.NVIDIA_HEVC: "hevc_nvenc",
+    Encoder.NVIDIA_AV1: "av1_nvenc",
+    Encoder.AMD_H264: "h264_amf",
+    Encoder.AMD_HEVC: "hevc_amf",
+}
 
 
-ffmpeg_path = "ffmpeg"
+@dataclass(frozen=True)
+class Encoding:
+    codec: str
+    bit_rate: int | None
+    options: dict[str, str]
 
 
-def execute_command(args):
-    logger = get_logger()
-    args.append("-y")
-    process = subprocess.Popen(
-        args,
-        stderr=subprocess.PIPE,
-        universal_newlines=True
-    )
-
-    # 实时处理 stderr 输出
-    for line in process.stderr:
-        # 处理进度信息（示例）
-        if 'time=' in line:
-            time_index = line.find('time=')
-            if time_index != -1:
-                time_str = line[time_index:].split()[0]
-                print(f"Progress: {time_str}")
-
-        # 打印到控制台
-        #sys.stderr.write(line)
-        sys.stderr.flush()
-        logger.debug(str(line).replace('\n', ''),tags="GenerateVideo:execute_command")
-        print(str(line).replace('\n', ''))
-
-    # 等待命令完成
-    return_code = process.wait()
-    if return_code!= 0:
-        logger.error(f"FFmpeg completed with return code: {return_code},file{args}")
-    return return_code
+def available(codec):
+    try:
+        return av.Codec(codec, "w").is_encoder
+    except av.codec.codec.UnknownCodecError:
+        return False
 
 
-def merge_sequences(input_files,
-                    output_file,
-                    fps,
-                    bitrate_control,
-                    maximum_bitrate,
-                    target_bitrate,
-                    video_encoder,
-                    tune,
-                    preset,
-                    start_index=None,
-                    audio_file=None,
-                    fc=False,
-                    psy=False,
-                    two_pass=False,
-                    output_format=None,
-                    debug=False):
-    """
-    Merges image sequences into a single video file using ffmpeg.
-    """
-    # 执行 FFmpeg 命令
-    args = []
+def rate_bits(value):
+    match = re.fullmatch(r"([0-9]+)([kKmM]?)", str(value).strip())
+    if not match or int(match[1]) <= 0:
+        raise ValueError("码率必须为正整数，可带 K 或 M")
+    return int(match[1]) * {"": 1, "K": 1000, "M": 1000000}[match[2].upper()]
 
-    args.append(ffmpeg_path)
-    # fps
-    args.append('-r')
-    args.append(str(fps))
-    #start_index
-    if start_index is not None:
-        args.append('-start_number')
-        args.append(str(start_index))
-    #input
-    args.append('-i')
-    args.append(input_files)
 
-    #encoder
-    if video_encoder == Encoder.NVIDIA_AV1:
-        args.append('-pix_fmt')
-        args.append('yuv420p')
-    args.append('-c:v')
-    if video_encoder == Encoder.NVIDIA_H264:
-        args.append('h264_nvenc')
-    elif video_encoder == Encoder.NVIDIA_HEVC:
-        args.append('hevc_nvenc')
-    elif video_encoder == Encoder.NVIDIA_AV1:
-        args.append('av1_nvenc')
-    elif video_encoder == Encoder.AMD_H264:
-        args.append('h264_amf')
-    elif video_encoder == Encoder.AMD_HEVC:
-        args.append('hevc_amf')
-    elif video_encoder == Encoder.X264:
-        args.append('libx264')
-    elif video_encoder == Encoder.Resolume_DXV:
-        args.append('dxv')
+def encoder_options(
+    video_encoder,
+    bitrate_control,
+    maximum_bitrate,
+    target_bitrate,
+    tune,
+    preset,
+    fc=None,
+    psy=None,
+    two_pass=False,
+):
+    codec = CODECS[video_encoder]
+    if video_encoder == Encoder.Resolume_DXV:
+        return Encoding(codec, None, {})
+    nv = video_encoder.name.startswith("NVIDIA")
+    amd = video_encoder.name.startswith("AMD")
+    opts = {}
+    target = None
+    if bitrate_control in (BitRateControl.CBR, BitRateControl.VBR):
+        target = rate_bits(target_bitrate)
+        fixed = bitrate_control == BitRateControl.CBR
+        if nv or amd:
+            opts["rc"] = "cbr" if fixed else ("vbr_peak" if amd else "vbr")
+        if not fixed or not (nv or amd):
+            maximum = target if fixed else rate_bits(maximum_bitrate)
+            if maximum < target:
+                raise ValueError("最大码率低于目标码率")
+            opts.update(maxrate=str(maximum), bufsize=str(maximum * 2))
+        if not fixed and nv and two_pass:
+            opts["multipass"] = "fullres"
+    elif bitrate_control == BitRateControl.CQP and not amd:
+        opts["cq" if nv else "crf"] = str(int(target_bitrate))
     else:
-        logger.critical(f"Unsupported video encoder: {video_encoder}",tags="GenerateVideo:merge_sequences")
-        raise ValueError(f"Unsupported video encoder: {video_encoder}")
-
-    if video_encoder != Encoder.Resolume_DXV:
-        #bitratecontrol
-
-        if bitrate_control == BitRateControl.CBR:
-            args.append('-b:v')
-            args.append(target_bitrate)
-        elif bitrate_control == BitRateControl.VBR:
-            args.append('-b:v')
-            args.append(target_bitrate)
-            args.append('-maxrate')
-            args.append(maximum_bitrate)
-            args.append('-bufsize')
-            args.append(str(float(maximum_bitrate[:-1]) * 2) + "M")
-        elif bitrate_control == BitRateControl.CQP:
-            if video_encoder == Encoder.AMD_H264 or video_encoder == Encoder.AMD_HEVC:
-                logger.critical("CQP is not supported for AMD encoders",tags="GenerateVideo:merge_sequences")
-                raise ValueError("CQP is not supported for AMD encoders")
-            elif video_encoder == Encoder.X264:
-                args.append("-crf")
-                args.append(target_bitrate)
-            elif video_encoder == Encoder.NVIDIA_H264 or video_encoder == Encoder.NVIDIA_HEVC or video_encoder == Encoder.NVIDIA_AV1:
-                args.append('-cq')
-                args.append(target_bitrate)
-        #preset
-        if video_encoder not in [Encoder.AMD_H264, Encoder.AMD_HEVC]:
-            args.append('-preset')
-            if preset == FFmpegPreset.NVIDIA_P1:
-                args.append('p1')
-            elif preset == FFmpegPreset.NVIDIA_P2:
-                args.append('p2')
-            elif preset == FFmpegPreset.NVIDIA_P3:
-                args.append('p3')
-            elif preset == FFmpegPreset.NVIDIA_P4:
-                args.append('p4')
-            elif preset == FFmpegPreset.NVIDIA_P5:
-                args.append('p5')
-            elif preset == FFmpegPreset.NVIDIA_P6:
-                args.append('p6')
-            elif preset == FFmpegPreset.NVIDIA_P7:
-                args.append('p7')
-            elif preset == FFmpegPreset.X264_UlTRAFAST:
-                args.append('ultrafast')
-            elif preset == FFmpegPreset.X264_SUPERFAST:
-                args.append('superfast')
-            elif preset == FFmpegPreset.X264_VERYFAST:
-                args.append('veryfast')
-            elif preset == FFmpegPreset.X264_FASTER:
-                args.append('faster')
-            elif preset == FFmpegPreset.X264_FAST:
-                args.append('fast')
-            elif preset == FFmpegPreset.X264_MEDIUM:
-                args.append('medium')
-            elif preset == FFmpegPreset.X264_SLOW:
-                args.append('slow')
-            elif preset == FFmpegPreset.X264_SLOWER:
-                args.append('slower')
-            elif preset == FFmpegPreset.X264_VERYSLOW:
-                args.append('veryslow')
-            elif preset == FFmpegPreset.X264_PLACEBO:
-                args.append('placebo')
-        else:
-            args.append("-quality")
-            if preset == FFmpegPreset.AMD_QUALITY:
-                args.append('quality')
-            elif preset == FFmpegPreset.AMD_BALANCE:
-                args.append('balanced')
-            elif preset == FFmpegPreset.AMD_SPEED:
-                args.append('speed')
-        #aq&lf
+        raise ValueError("不支持的码率控制")
+    if preset is not None:
+        if preset.name.split("_")[0] != video_encoder.name.split("_")[0]:
+            raise ValueError("预设与编码器不匹配")
+        profile = preset.name.split("_", 1)[1].lower()
+        opts["quality" if amd else "preset"] = "balanced" if profile == "balance" else profile
+    if not amd:
         if psy is not None:
-            if video_encoder == Encoder.NVIDIA_H264 or video_encoder == Encoder.NVIDIA_HEVC or video_encoder == Encoder.NVIDIA_AV1:
-                args.append("-spatial-aq")
-                args.append("1")
-                args.append("-aq-strength")
-                args.append(str(psy))
-            elif video_encoder == Encoder.X264:
-                args.append("-aq-mode")
-                args.append("1")
-                args.append("-aq-strength")
-                args.append(str(psy))
-            else:
-                logger.critical("Psycho-visual is not supported for this encoder",tags="GenerateVideo:merge_sequences")
-                raise ValueError("Psycho-visual is not supported for this encoder")
+            opts["spatial-aq" if nv else "aq-mode"] = "1"
+            opts["aq-strength"] = str(psy)
         if fc is not None:
-            if video_encoder == Encoder.NVIDIA_H264 or video_encoder == Encoder.NVIDIA_HEVC or video_encoder == Encoder.NVIDIA_AV1:
-                args.append("-rc-lookahead")
-                args.append(str(fc))
-            elif video_encoder == Encoder.X264:
-                args.append("-lookahead")
-                args.append(str(fc))
+            opts["rc-lookahead"] = str(fc)
+        if tune not in (None, FFmpegTune.NULL):
+            if nv and tune.name.startswith("NV_"):
+                opts["tune"] = {"SHQ": "uhq", "HQ": "hq", "LL": "ll", "SLL": "ull"}[
+                    tune.name.split("_")[-1]
+                ]
+            elif not nv and tune.name.startswith("X264_"):
+                opts["tune"] = tune.name[5:].lower().replace("zerolantency", "zerolatency")
             else:
-                logger.critical("Forward-compatibility is not supported for this encoder",tags="GenerateVideo:merge_sequences")
-                raise ValueError("Forward-compatibility is not supported for this encoder")
-        #tune
-        if video_encoder not in (Encoder.AMD_H264, Encoder.AMD_HEVC):
-            if tune != FFmpegTune.NULL:
-                args.append('-tune')
-                if tune == FFmpegTune.X264_FILM:
-                    args.append('film')
-                elif tune == FFmpegTune.X264_ANIMATION:
-                    args.append('animation')
-                elif tune == FFmpegTune.X264_GRAIN:
-                    args.append('grain')
-                elif tune == FFmpegTune.X264_STILLIMAGE:
-                    args.append('stillimage')
-                elif tune == FFmpegTune.X264_FASTDECODE:
-                    args.append('fastdecode')
-                elif tune == FFmpegTune.X264_ZEROLANTENCY:
-                    args.append('zerolatency')
-                elif tune in (FFmpegTune.NV_AV1_HQ, FFmpegTune.NV_AV1_SHQ, FFmpegTune.NV_H265_SHQ, FFmpegTune.NV_H264_HQ, FFmpegTune.NV_H265_HQ):
-                    args.append('hq')
-                elif tune == FFmpegTune.NV_AV1_LL or FFmpegTune.NV_H264_LL or FFmpegTune.NV_H265_LL:
-                    args.append('ll')
-                elif tune == FFmpegTune.NV_AV1_SLL or FFmpegTune.NV_H264_SLL or FFmpegTune.NV_H265_SLL:
-                    args.append('ull')
-        #2pass
-        if two_pass and bitrate_control == BitRateControl.VBR and video_encoder in (Encoder.NVIDIA_AV1, Encoder.NVIDIA_H264, Encoder.NVIDIA_HEVC):
-            args.append("-multipass")
-            args.append("fullres")
-
-    #output
-    args.append(output_file)
-
-    logger.debug(f"FFmpeg command: {' '.join(args)}",tags="GenerateVideo:merge_sequences")
-    # print(' '.join(args))
-    if not debug:
-        code = execute_command(args)
-    else:
-        code = 0
-    return code
+                raise ValueError("调优参数与编码器不匹配")
+    return Encoding(codec, target, opts)
 
 
-def setup_sequence(path):
-    name_args = ""
-    temp = str(str(os.listdir(path)[0]).split('.')[0]).split('_')[1]
-    length = len(str(temp))
-    name = str(str(os.listdir(path)[0]).split('.')[0]).split('_')[0] + "_%0{numlen}d.{prefix}".format(numlen=length,
-                                                                                                      prefix=str(str(
-                                                                                                          os.listdir(
-                                                                                                              path)[
-                                                                                                              0]).split(
-                                                                                                          '.')[1]))
-    logger.debug(f"sequence name: {name}",tags="GenerateVideo:merge_sequences")
-    return name
+def probe(path, count=False, checkpoint=None):
+    info = {"streams": [], "format": {}}
+    with (nullcontext(path) if isinstance(path, av.container.InputContainer) else av.open(str(path))) as media:
+        if media.duration is not None:
+            info["format"]["duration"] = media.duration / av.time_base
+        for stream in media.streams:
+            if stream.type not in ("video", "audio"):
+                continue
+            ctx = stream.codec_context
+            entry = dict(index=stream.index, codec_type=stream.type, codec_name=ctx.name)
+            if stream.duration is not None:
+                entry["duration"] = float(stream.duration * stream.time_base)
+            if stream.type == "video":
+                entry.update(
+                    width=ctx.width,
+                    height=ctx.height,
+                    avg_frame_rate=str(stream.average_rate or 0),
+                    r_frame_rate=str(stream.guessed_rate or 0),
+                    nb_frames=stream.frames,
+                )
+            else:
+                entry.update(channels=ctx.channels, sample_rate=ctx.sample_rate)
+            info["streams"].append(entry)
+        if count:
+            video = streams(info, "video")
+            if video:
+                total = 0
+                for _ in media.decode(video=0):
+                    if checkpoint:
+                        checkpoint()
+                    total += 1
+                video[0]["nb_read_frames"] = total
+    return info
 
 
-def merge_video_sequnece(input_list, output_path,logger,audio_file,output_format):
-    name = str(uuid.uuid4())
-    args = []
-    strings = ""
-    for i in input_list:
-        temp = f"file '{i}'\n"
-        strings += temp
-    if os.path.exists(f"{name}.txt"):
-        os.remove(f"{name}.txt")
-    with open(f"{name}.txt", 'w') as f:
-        f.write(strings)
+def streams(info, kind):
+    return [s for s in info["streams"] if s["codec_type"] == kind]
 
-    args.append(ffmpeg_path)
-    args.append('-f')
-    args.append('concat')
-    args.append('-safe')
-    args.append('0')
-    args.append('-i')
-    args.append(f"{name}.txt")
-    if audio_file is not None:
-        for i in audio_file:
-            args.append('-i')
-            args.append(i)
-    #mapping
-    if audio_file is not None:
-        args.append('-map')
-        args.append('0:v:0')
-        for i in range(len(audio_file)):
-            args.append('-map')
-            args.append(f'{i+1}:a:0')
-    args.append('-map')
-    args.append("0")
-    args.append('-c')
-    args.append('copy')
-    # audio_encoder
-    if audio_file is not None:
-        if output_format == 'mov':
-            for i in range(len(audio_file)):
-                args.append('-c:a')
-                args.append('aac')
-        elif output_format == 'mp4' or output_format == 'mkv':
-            for i in range(len(audio_file)):
-                args.append(f'-c:a:{i}')
-                args.append('copy')
+
+def frame_rate(stream):
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        with suppress(ValueError, ZeroDivisionError):
+            fps = Fraction(stream.get(key) or "0")
+            if fps > 0:
+                return fps
+    return Fraction(25)
+
+
+def verify_output(path, original, expected, checkpoint=None):
+    info = probe(path, True, checkpoint)
+    video = streams(info, "video")
+    if len(video) != 1 or video[0]["nb_read_frames"] != expected:
+        raise ValueError("输出帧数或视频轨道错误")
+    audio = streams(info, "audio")
+    if len(audio) != len(streams(original, "audio")):
+        raise ValueError("音轨数不匹配")
+    source = streams(original, "video")[0]
+    tolerance = max(0.05, 1 / float(frame_rate(source)))
+    for before, after in [
+        (original["format"], info["format"]),
+        (source, video[0]),
+        *zip(streams(original, "audio"), audio),
+    ]:
+        if (
+            "duration" in before
+            and "duration" in after
+            and abs(before["duration"] - after["duration"]) > tolerance
+        ):
+            raise ValueError("输出媒体时长不匹配")
+
+
+def _audio_tracks(source, output, suffix):
+    tracks = {}
+    for stream in source.streams.audio:
+        # Copy compressed packets when compatible, otherwise transcode to AAC.
+        transcode = suffix != ".mkv" and stream.codec_context.name != "aac"
+        if transcode:
+            ctx = stream.codec_context
+            rate = ctx.sample_rate if ctx.sample_rate in av.Codec("aac", "w").audio_rates else 48000
+            dst = output.add_stream("aac", rate=rate)
+            dst.layout = {1: "mono", 2: "stereo"}.get(ctx.channels, ctx.layout.name)
         else:
-            for i in range(len(audio_file)):
-                args.append('-c:a')
-                args.append('aac')
-    args.append(output_path)
-    logger.debug(f"FFmpeg command: {' '.join(args)}",tags="GenerateVideo:merge_sequences")
-    code = execute_command(args)
-    if os.path.exists(f"{name}.txt"):
-        os.remove(f"{name}.txt")
-    logger.debug(f"merge video sequence {name} success",tags="GenerateVideo:merge_sequences")
-    return code
+            dst = output.add_stream_from_template(stream)
+            dst.codec_context.codec_tag = "\0" * 4
+        dst.metadata.update(stream.metadata)
+        tracks[stream.index] = dst, transcode
+    return tracks
 
 
-def get_video_parameters_simple(video_path: str) -> str:
-    """
-    获取简化的视频参数（只包含关键信息）
+def _audio_packets(source, tracks, origin, checkpoint):
+    if not tracks:
+        return
+    for packet in source.demux(*source.streams.audio):
+        checkpoint()
+        dst, transcode = tracks[packet.stream.index]
+        if transcode:
+            for frame in packet.decode():
+                if frame.pts is not None:
+                    frame.pts -= round(origin / frame.time_base)
+                yield from dst.encode(frame)
+        elif packet.dts is not None:
+            offset = round(origin / packet.time_base)
+            packet.dts -= offset
+            if packet.pts is not None:
+                packet.pts -= offset
+            packet.stream = dst
+            yield packet
+    for dst, transcode in tracks.values():
+        if transcode:
+            yield from dst.encode(None)
 
-    Args:
-        video_path: 视频文件路径
 
-    Returns:
-        包含关键视频参数的易读字符串
-    """
-    if not os.path.exists(video_path):
-        return f"错误: 视频文件不存在: {video_path}"
+def _interleave(output, video_packets, audio_packets):
+    # Hold at most one ready packet per iterator, even on long inputs.
+    audio = next(audio_packets, None)
+    for video in video_packets:
+        while audio is not None and audio.dts * audio.time_base <= video.dts * video.time_base:
+            output.mux(audio)
+            audio = next(audio_packets, None)
+        output.mux(video)
+    if audio is not None:
+        output.mux(audio)
+    output.mux(audio_packets)
 
-    try:
-        # 修复1：去掉路径的双引号，直接传递路径
-        # 修复2：使用正确的命令格式处理包含空格和中文的路径
-        cmd = [
-            'ffprobe', '-v', 'quiet', '-print_format', 'json',
-            '-show_format', '-show_streams', video_path  # 直接传递，不要加引号
-        ]
 
-        # 修复3：使用更安全的子进程调用方式
-        result = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace'
+def _video_packets(stream, frames, origin, expected, end):
+    durations = {}
+    count = 0
+    previous = None
+
+    def emit(frame):
+        for packet in stream.encode(frame):
+            if packet.pts in durations:
+                packet.duration = durations.pop(packet.pts)
+            yield packet
+
+    for timestamp, pixels in frames:
+        pts = round((timestamp - origin) / CLOCK)
+        if previous is not None:
+            if pts <= previous.pts:
+                raise ValueError("视频时间戳未递增")
+            durations[previous.pts] = pts - previous.pts
+            yield from emit(previous)
+        if isinstance(pixels, av.VideoFrame):
+            previous = pixels
+            previous.pict_type = 0
+        else:
+            previous = av.VideoFrame.from_ndarray(pixels, format="bgr24")
+        previous.time_base = CLOCK
+        previous.pts = pts
+        count += 1
+    if count != expected or not count:
+        raise ValueError("输入视频解码不完整")
+    if end is not None and end > previous.pts:
+        durations[previous.pts] = end - previous.pts
+    yield from emit(previous)
+    yield from emit(None)
+
+
+def encode_frames(source, path, frames, options, expected, checkpoint):
+    from itertools import chain
+
+    info = probe(source)
+    fps = frame_rate(streams(info, "video")[0])
+    if not available(options.codec):
+        raise ValueError(f"当前 PyAV 不含 {options.codec} 编码器，请切换为 CPU / x264")
+    first = next(frames, None)
+    if first is None:
+        raise ValueError("没有可编码的视频帧")
+    with av.open(str(source)) as media, av.open(str(path), "w") as output:
+        origin = Fraction(media.start_time, av.time_base) if media.start_time is not None else first[0]
+        original = media.streams.video[0]
+        video = output.add_stream(options.codec, rate=fps)
+        if isinstance(first[1], av.VideoFrame):
+            video.height, video.width = first[1].height, first[1].width
+        else:
+            video.height, video.width = first[1].shape[:2]
+        odd = video.width % 2 or video.height % 2
+        video.pix_fmt = (
+            "rgba"
+            if options.codec == "dxv"
+            else ("yuv444p" if odd or options.codec == "libx264" else "yuv420p")
         )
-
-        data = json.loads(result.stdout)
-
-        # 获取基本信息
-        file_size_mb = round(os.path.getsize(video_path) / (1024 * 1024), 2)
-
-        # 查找视频流
-        video_stream = None
-        audio_stream = None
-        for stream in data.get('streams', []):
-            if stream['codec_type'] == 'video':
-                video_stream = stream
-            elif stream['codec_type'] == 'audio':
-                audio_stream = stream
-
-        result_str = "视频关键参数:\n"
-        result_str += f"    文件: {os.path.basename(video_path)}\n"
-        result_str += f"    大小: {file_size_mb} MB\n"
-
-        if video_stream:
-            width = video_stream.get('width', '未知')
-            height = video_stream.get('height', '未知')
-            duration = round(float(video_stream.get('duration', 0)), 2)
-            fps = video_stream.get('r', video_stream.get('avg_frame_rate', '未知'))
-
-            result_str += f"    分辨率: {width}×{height}\n"
-            result_str += f"    时长: {duration}秒\n"
-            result_str += f"    帧率: {fps}\n"
-            result_str += f"    编码: {video_stream.get('codec_name', '未知')}"
-
-        return result_str
-
-    except subprocess.CalledProcessError as e:
-        # 尝试解码错误输出
-        try:
-            error_msg = e.stderr.decode('utf-8', errors='replace')
-        except:
-            error_msg = e.stderr.decode('gbk', errors='replace') if isinstance(e.stderr, bytes) else str(e.stderr)
-
-        return f"ffprobe 执行失败: {e}\n错误输出: {error_msg}"
-
-    except json.JSONDecodeError as e:
-        return f"解析JSON数据失败: {e}"
-
-    except Exception as e:
-        return f"获取视频参数时出错: {e}"
-
-def get_audio_parameters_simple(video_path: str) -> str:
-    """
-    获取简化的视频参数（只包含关键信息）
-
-    Args:
-        video_path: 视频文件路径
-
-    Returns:
-        包含关键视频参数的易读字符串
-    """
-    if not os.path.exists(video_path):
-        return f"错误: 视频文件不存在: {video_path}"
-
-    try:
-        # 修复1：去掉路径的双引号，直接传递路径
-        # 修复2：使用正确的命令格式处理包含空格和中文的路径
-        cmd = [
-            'ffprobe', '-v', 'quiet', '-print_format', 'json',
-            '-show_format', '-show_streams', video_path  # 直接传递，不要加引号
-        ]
-
-        # 修复3：使用更安全的子进程调用方式
-        result = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=True,
-            text=True,
-            encoding='utf-8',
-            errors='replace'
-        )
-
-        data = json.loads(result.stdout)
-
-        # 获取基本信息
-        file_size_mb = round(os.path.getsize(video_path) / (1024 * 1024), 2)
-
-        # 查找视频流
-        video_stream = None
-        audio_stream = None
-        for stream in data.get('streams', []):
-            if stream['codec_type'] == 'video':
-                video_stream = stream
-            elif stream['codec_type'] == 'audio':
-                audio_stream = stream
-
-        result_str = ""
-
-        if audio_stream:
-            result_str += f"    音频: {audio_stream.get('codec_name', '未知')} "
-            result_str += f"    {audio_stream.get('sample_rate', '未知')}Hz "
-            result_str += f"    {audio_stream.get('channels', '未知')}声道\n"
-
-        return result_str
-
-    except subprocess.CalledProcessError as e:
-        # 尝试解码错误输出
-        try:
-            error_msg = e.stderr.decode('utf-8', errors='replace')
-        except:
-            error_msg = e.stderr.decode('gbk', errors='replace') if isinstance(e.stderr, bytes) else str(e.stderr)
-
-        return f"ffprobe 执行失败: {e}\n错误输出: {error_msg}"
-
-    except json.JSONDecodeError as e:
-        return f"解析JSON数据失败: {e}"
-
-    except Exception as e:
-        return f"获取视频参数时出错: {e}"
+        video.time_base = video.codec_context.time_base = CLOCK
+        if options.bit_rate:
+            video.bit_rate = options.bit_rate
+        video.options = options.options.copy()
+        tracks = _audio_tracks(media, output, path.suffix)
+        output.start_encoding()
+        end = None
+        video_origin = origin
+        if media.format.name == "avi" and original.start_time is not None:
+            # AVI can synthesize shifted PTS for reordered codecs. Anchor the
+            # first picture to the stream start and keep inter-frame spacing.
+            video_origin += first[0] - original.start_time * original.time_base
+        if original.duration is not None:
+            end = round((first[0] - video_origin + original.duration * original.time_base) / CLOCK)
+        packets = _video_packets(video, chain([first], frames), video_origin, expected, end)
+        _interleave(output, packets, _audio_packets(media, tracks, origin, checkpoint))
+    verify_output(path, info, expected, checkpoint)
 
 
+def add_audio_to_video(video_path, audio_path, output_path):
+    """Copy the original compressed video and add the supplied audio without a subprocess."""
+    path = Path(output_path)
+    with av.open(str(video_path)) as video, av.open(str(audio_path)) as audio:
+        if not video.streams.video or not audio.streams.audio:
+            raise ValueError("缺少视频或音频轨道")
+        with path.open("xb") as file:
+            try:
+                with av.open(
+                    file,
+                    "w",
+                    format={".mkv": "matroska", ".mov": "mov", ".mp4": "mp4"}[path.suffix.lower()],
+                ) as output:
+                    dst = output.add_stream_from_template(video.streams.video[0])
+                    tracks = _audio_tracks(audio, output, path.suffix.lower())
+
+                    def packets():
+                        for packet in video.demux(video=0):
+                            if packet.dts is not None:
+                                packet.stream = dst
+                                yield packet
+
+                    _interleave(output, packets(), _audio_packets(audio, tracks, 0, lambda: None))
+            except BaseException:
+                file.close()
+                path.unlink(missing_ok=True)
+                raise
 
 
-if __name__ == '__main__':
-    merge_video_sequnece(['1.mov','2.mov','3.mov'], 'output.mov', "logger", ['1.mp3', '2.mp3','3.mp3'], 'mov')
+def duration(path):
+    info = probe(path)
+    return info["format"].get("duration") or streams(info, "video")[0].get("duration", 0)

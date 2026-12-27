@@ -1,18 +1,16 @@
 import os
 import re
 from datetime import datetime
-from typing import List, Dict, Optional, Set
+from typing import List, Optional, Set
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
                               QHBoxLayout, QPlainTextEdit, QComboBox, QPushButton, 
-                              QCheckBox, QFileDialog, QLabel, QScrollArea,
-                              QFrame, QSplitter, QGroupBox)
-from PySide6.QtCore import QTimer, Qt, QThread, Signal, QFile, QTextStream, QRect, QSize
-from PySide6.QtGui import QTextCharFormat, QColor, QFont, QTextCursor, QPainter, QTextFormat
+                              QCheckBox, QFileDialog, QLabel, QGroupBox)
+from PySide6.QtCore import QTimer, Qt, QRect, QSize
+from PySide6.QtGui import QTextCharFormat, QColor, QFontDatabase, QTextCursor, QPainter
 
 try:
     from qfluentwidgets import (FluentIcon, PushButton, ComboBox, CheckBox, 
-                              InfoBar, InfoBarPosition, setTheme, Theme, 
-                              FluentBackgroundTheme, isDarkTheme)
+                              isDarkTheme)
     QFLUENT_AVAILABLE = True
 except ImportError:
     QFLUENT_AVAILABLE = False
@@ -37,40 +35,6 @@ class LogEntry:
                 return datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
             except ValueError:
                 return None
-
-
-class LogFileWatcher(QThread):
-    """日志文件监视器线程"""
-    new_lines = Signal(list)
-    
-    def __init__(self, file_path: str):
-        super().__init__()
-        self.file_path = file_path
-        self.last_position = 0
-        self.running = False
-        self._stop_flag = False
-    
-    def run(self):
-        """运行文件监视"""
-        self.running = True
-        while not self._stop_flag:
-            try:
-                if os.path.exists(self.file_path):
-                    with open(self.file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                        f.seek(self.last_position)
-                        new_lines = f.readlines()
-                        if new_lines:
-                            self.last_position = f.tell()
-                            self.new_lines.emit(new_lines)
-                self.msleep(1000)  # 每500毫秒检查一次
-            except Exception as e:
-                print(f"文件监视错误: {e}")
-                self.msleep(5000)  # 出错时等待更长时间
-    
-    def stop(self):
-        """停止监视"""
-        self._stop_flag = True
-        self.wait()
 
 
 class LineNumberArea(QWidget):
@@ -98,27 +62,13 @@ class LogTextEdit(QPlainTextEdit):
         self.updateRequest.connect(self.update_line_number_area)
         
         self.update_line_number_area_width(0)
-        self.setFont(QFont("Consolas", 10))
+        self.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         
     def line_number_area_width(self):
         """计算行号区域宽度"""
-        if not QFLUENT_AVAILABLE:
-            digits = 1
-            max_num = max(1, self.blockCount())
-            while max_num >= 10:
-                max_num /= 10
-                digits += 1
-            space = 3 + self.fontMetrics().horizontalAdvance('9') * digits
-            return space
-        else:
-            digits = 1
-            max_num = max(1, self.blockCount())
-            while max_num >= 10:
-                max_num /= 10
-                digits += 1
-            space = 8 + self.fontMetrics().horizontalAdvance('9') * digits
-            return space
-    
+        digits = len(str(max(1, self.blockCount())))
+        return 8 + self.fontMetrics().horizontalAdvance("9") * digits
+
     def update_line_number_area_width(self, new_block_count):
         """更新行号区域宽度"""
         self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
@@ -193,18 +143,11 @@ class LogViewerWindow(QMainWindow):
         self.filtered_entries: List[LogEntry] = []
         self.selected_levels: Set[str] = set(self.LOG_LEVELS)
         self.auto_scroll = True
-        self.file_watcher = None
-        
-        # 设置qfluentwidgets主题
-        if QFLUENT_AVAILABLE:
-            setTheme(Theme.AUTO)
-        
+        self._offset = 0
+        self._identity = None
         self._init_ui()
         self._setup_timer()
         
-        # 信息提示列表
-        self.info_bars = []
-    
     def _init_ui(self):
         """初始化用户界面"""
         self.setWindowTitle("日志查看器")
@@ -282,9 +225,9 @@ class LogViewerWindow(QMainWindow):
     
     def _setup_timer(self):
         """设置定时器用于自动刷新"""
-        self.refresh_timer = QTimer()
+        self.refresh_timer = QTimer(self)
         self.refresh_timer.timeout.connect(self._auto_refresh)
-        self.refresh_timer.setInterval(1000)  # 每秒刷新一次
+        self.refresh_timer.setInterval(500)
     
     def _select_file(self):
         """选择日志文件"""
@@ -294,84 +237,44 @@ class LogViewerWindow(QMainWindow):
         if file_path:
             self._load_file(file_path)
     
-    def _show_info_bar(self, title: str, content: str, severity: str = "info"):
-        """显示信息提示"""
-        if not QFLUENT_AVAILABLE:
-            # 如果没有qfluentwidgets，只更新状态栏
-            self.status_label.setText(f"{title}: {content}")
-            return
-        
-        # 清除之前的信息提示
-        for info_bar in self.info_bars:
-            info_bar.hide()
-        self.info_bars.clear()
-        
-        # 创建新的信息提示
-        if severity == "success":
-            info_bar = InfoBar.success(title, content, parent=self)
-        elif severity == "warning":
-            info_bar = InfoBar.warning(title, content, parent=self)
-        elif severity == "error":
-            info_bar = InfoBar.error(title, content, parent=self)
-        else:
-            info_bar = InfoBar.info(title, content, parent=self)
-        
-        info_bar.duration = 3000  # 3秒后自动消失
-        info_bar.position = InfoBarPosition.TOP
-        info_bar.show()
-        self.info_bars.append(info_bar)
-    
     def _load_file(self, file_path: str):
-        """加载日志文件"""
         try:
-            self.current_file_path = file_path
-            self._show_info_bar("加载中", f"正在加载 {os.path.basename(file_path)}", "info")
-            
-            # 停止之前的文件监视
-            if self.file_watcher:
-                self.file_watcher.stop()
-                self.file_watcher = None
-            
-            # 读取文件内容
-            self._read_file(file_path)
-            
-            # 启用刷新按钮
-            self.refresh_button.setEnabled(True)
-            
-            # 启动文件监视
-            self._start_file_watcher()
-            
-            # 启动自动刷新
+            self._read_file(file_path, reset=True)
+        except OSError as exc:
+            self.status_label.setText(f"加载失败: {exc}")
+            return
+        self.current_file_path = file_path
+        self.refresh_button.setEnabled(True)
+        if self.isVisible():
             self.refresh_timer.start()
-            
-            self.status_label.setText(f"已加载: {os.path.basename(file_path)} ({len(self.log_entries)} 条记录)")
-            self._show_info_bar("加载成功", f"成功加载 {len(self.log_entries)} 条日志记录", "success")
-            
-        except Exception as e:
-            self.status_label.setText(f"加载失败: {str(e)}")
-            self._show_info_bar("加载失败", str(e), "error")
-    
-    def _read_file(self, file_path: str):
-        """读取日志文件"""
-        self.log_entries.clear()
-        
-        if not os.path.exists(file_path):
-            raise FileNotFoundError(f"文件不存在: {file_path}")
-        
-        try:
-            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                lines = f.readlines()
-                
-            for line in lines:
-                entry = self._parse_log_line(line.strip())
-                if entry:
-                    self.log_entries.append(entry)
-                    
-        except Exception as e:
-            raise Exception(f"读取文件失败: {str(e)}")
-        
-        self._apply_filter()
-    
+
+    def _read_file(self, file_path, reset=False):
+        # Commit only complete lines. The next poll retries a partial UTF-8 sequence.
+        with open(file_path, "rb") as stream:
+            stat = os.fstat(stream.fileno())
+            identity = stat.st_dev, stat.st_ino
+            reset = reset or identity != self._identity or stat.st_size < self._offset
+            offset = 0 if reset else self._offset
+            stream.seek(offset)
+            data = stream.read()
+        complete = data[:data.rfind(b"\n") + 1]
+        if not complete and not reset:
+            return
+        self._identity = identity
+        self._offset = offset + len(complete)
+        if reset:
+            self.log_entries.clear()
+            self.filtered_entries.clear()
+            self.log_display.clear()
+        start = len(self.filtered_entries)
+        for line in complete.decode("utf-8", errors="replace").splitlines():
+            entry = self._parse_log_line(line.strip())
+            if entry:
+                self.log_entries.append(entry)
+                if entry.level in self.selected_levels:
+                    self.filtered_entries.append(entry)
+        self._append_display(self.filtered_entries[start:])
+
     def _parse_log_line(self, line: str) -> Optional[LogEntry]:
         """解析日志行"""
         if not line:
@@ -387,22 +290,6 @@ class LogViewerWindow(QMainWindow):
         
         # 如果不匹配标准格式，仍然作为日志条目保存
         return LogEntry("", "UNKNOWN", "", line, line)
-    
-    def _start_file_watcher(self):
-        """启动文件监视"""
-        if self.current_file_path:
-            self.file_watcher = LogFileWatcher(self.current_file_path)
-            self.file_watcher.new_lines.connect(self._handle_new_lines)
-            self.file_watcher.start()
-    
-    def _handle_new_lines(self, lines: List[str]):
-        """处理新的日志行"""
-        for line in lines:
-            entry = self._parse_log_line(line.strip())
-            if entry:
-                self.log_entries.append(entry)
-        
-        self._apply_filter()
     
     def _filter_logs(self):
         """过滤日志"""
@@ -422,22 +309,19 @@ class LogViewerWindow(QMainWindow):
             if entry.level in self.selected_levels
         ]
         
-        self._update_display()
-    
-    def _update_display(self):
-        """更新显示"""
         self.log_display.clear()
-        
-        # 设置文本格式
+        self._append_display(self.filtered_entries)
+
+    def _append_display(self, entries):
         cursor = self.log_display.textCursor()
-        cursor.movePosition(QTextCursor.Start)
-        
-        for entry in self.filtered_entries:
+        cursor.movePosition(QTextCursor.End)
+        for entry in entries:
             # 根据日志级别设置背景颜色
             color = self.LOG_COLORS.get(entry.level, QColor(255, 255, 255))
             
             char_format = QTextCharFormat()
             char_format.setBackground(color)
+            char_format.setForeground(QColor(25, 25, 25))
             
             cursor.setCharFormat(char_format)
             cursor.insertText(entry.raw_line + "\n")
@@ -452,44 +336,32 @@ class LogViewerWindow(QMainWindow):
     
     def _toggle_auto_scroll(self, state: int):
         """切换自动滚动"""
-        self.auto_scroll = (state == Qt.Checked)
+        self.auto_scroll = self.auto_scroll_checkbox.isChecked()
     
     def _refresh_log(self):
-        """手动刷新日志"""
         if self.current_file_path:
-            self._read_file(self.current_file_path)
-    
+            self._load_file(self.current_file_path)
+
     def _auto_refresh(self):
-        """自动刷新"""
-        if self.current_file_path and os.path.exists(self.current_file_path):
-            # 检查文件是否有更新
+        if self.current_file_path:
             try:
-                current_size = os.path.getsize(self.current_file_path)
-                if not hasattr(self, 'last_file_size'):
-                    self.last_file_size = current_size
-                
-                if current_size != self.last_file_size:
-                    self._read_file(self.current_file_path)
-                    self.last_file_size = current_size
-            except Exception:
-                pass
-    
+                self._read_file(self.current_file_path)
+            except OSError as exc:
+                self.status_label.setText(f"读取失败: {exc}")
+
     def _clear_display(self):
-        """清空显示"""
         self.log_display.clear()
         self.status_label.setText("显示已清空")
-    
-    def closeEvent(self, event):
-        """关闭事件"""
-        # 停止文件监视
-        if self.file_watcher:
-            self.file_watcher.stop()
-        
-        # 停止定时器
-        if self.refresh_timer.isActive():
-            self.refresh_timer.stop()
-        
-        event.accept()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.current_file_path:
+            self._auto_refresh()
+            self.refresh_timer.start()
+
+    def hideEvent(self, event):
+        self.refresh_timer.stop()
+        super().hideEvent(event)
 
 
 def create_log_viewer() -> LogViewerWindow:

@@ -28,7 +28,10 @@ jobs:
         run: pip install uv
 
       - name: 🔧 Sync dependencies
-        run: uv sync
+        run: |
+          uv lock --check
+          uv sync --locked
+          uv run --locked python -c "import onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers()"
 
       - name: 📖 Read version
         id: version
@@ -45,22 +48,12 @@ jobs:
           print(f"Version: {v}")
 
       - name: 🧪 Run tests
-        run: uv run python -m pytest tests/ -v --tb=short
-
-      - name: 🔨 Build LogServer
-        working-directory: make
-        run: |
-          uv run python -m nuitka --assume-yes-for-downloads --standalone --show-progress --show-memory --output-filename="LogServer" --main="../LogServer/main.py" --company-name="PraySoftware" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="NetworkLogger" --onefile --remove-output --product-name="LogServer"
-
-      - name: 🔨 Build AobaUpdater
-        working-directory: make
-        run: |
-          uv run python -m nuitka --assume-yes-for-downloads --standalone --show-progress --show-memory --output-filename="AobaUpdater" --main="../updater/aoba_updater.py" --windows-icon-from-ico="aoba.ico" --company-name="PraySoftware" --product-name="AobaUpdater" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="SoftwareUpdater" --onefile --remove-output
+        run: uv run --locked python -m pytest tests/ -v --tb=short
 
       - name: 🔨 Build Main App
         working-directory: make
         run: |
-          uv run python -m nuitka --assume-yes-for-downloads --standalone --show-progress --show-memory --output-filename="IVW_Omicron" --main="../MainEntrance.py" --company-name="PraySoftware" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="InvisibleWatermarkMaker" --remove-output --product-name="IVWNext" --output-dir="output" --report="compile_log" --windows-icon-from-ico="pw.ico" --enable-plugins=pyside6 --lto=yes
+          uv run --locked python -m nuitka --assume-yes-for-downloads --standalone --show-progress --show-memory --output-filename="IVW_Omicron" --main="../MainEntrance.py" --company-name="PraySoftware" --file-version="0.3.0.0" --product-version="0.3.0.0" --file-description="InvisibleWatermarkMaker" --remove-output --product-name="IVWNext" --output-dir="output" --report="compile_log" --windows-icon-from-ico="pw.ico" --enable-plugins=pyside6 --lto=yes
 
       - name: 📁 Assemble release package
         shell: powershell
@@ -70,16 +63,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path Release\download
           New-Item -ItemType Directory -Force -Path Release\preset
 
-          $dist = Get-ChildItem -Path make\output -Directory -Filter "*.dist" |
-              Where-Object { $_.Name -notmatch "LogServer|AobaUpdater" } |
-              Select-Object -First 1
+          $dist = Get-Item -Path make\output\MainEntrance.dist
           if (-not $dist) { Write-Error "No main app .dist folder found"; exit 1 }
           Write-Host "Found dist: $($dist.FullName)"
           Copy-Item -Recurse -Force "$($dist.FullName)\*" Release\
 
           Copy-Item -Recurse -Force assets Release\assets
-          Copy-Item -Force make\LogServer.exe Release\LogServer.exe
-          Copy-Item -Force make\AobaUpdater.exe Release\AobaUpdater.exe
 
       - name: 📦 Package zip
         shell: powershell
@@ -97,11 +86,12 @@ jobs:
       - name: 🚀 Create Release
         uses: softprops/action-gh-release@v2
         with:
+          target_commitish: ${{ github.sha }}
+          fail_on_unmatched_files: true
           tag_name: ${{ steps.version.outputs.version }}
           name: ${{ steps.version.outputs.version }}
           body: ${{ github.event.inputs.changelog }}
           files: |
             Windows_amd64.zip
-            make/AobaUpdater.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

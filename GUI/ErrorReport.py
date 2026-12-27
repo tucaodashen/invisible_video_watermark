@@ -1,7 +1,7 @@
 import rollbar
 import coredumpy
 
-from BasicSystem.log_client import setup_logger, get_logger
+from BasicSystem.log_client import get_logger
 
 logger = get_logger("ErrorReport")
 

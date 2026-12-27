@@ -1,7 +1,7 @@
 import sys
 from copy import deepcopy
 
-import wmi
+
 from PySide6.QtCore import Qt
 
 from GUI.ErrorFeedback import Ui_ErrorFeedback
@@ -37,6 +37,8 @@ class ErrorFeedbackUi_L(QFrame,Ui_ErrorFeedback):
         header.setSectionResizeMode(0, QHeaderView.Stretch)  # 名称列拉伸填充剩余空间
         self.comboBox.addItem(_("手动报告"))
         self.textBrowser.setText(_("此报告方式会输出一个压缩包文件，请将此压缩包上传到Github的Issue附件中或者直接通过网盘等方式发送给开发人员。"))
+        self.checkBox_4.setChecked(False)
+        self.checkBox_4.setToolTip(_("原始转储可能包含隐私信息，仅在确认后附加"))
         self.error_list = []
         self.display_error()
         self.set_correct_button()
@@ -97,7 +99,7 @@ class ErrorFeedbackUi_L(QFrame,Ui_ErrorFeedback):
         all = []
         for i in range(self.tableWidget.rowCount()):
             is_checked = self.tableWidget.cellWidget(i, 2).isChecked()
-            print(i,is_checked,self.error_list[i])
+
             cur = deepcopy(self.error_list[i])
             if not self.checkBox_4.isChecked():
                 cur[3] = []
@@ -112,7 +114,11 @@ class ErrorFeedbackUi_L(QFrame,Ui_ErrorFeedback):
             output_path = QFileDialog.getSaveFileName(self, _("保存错误报告"), "error_packup.zst", _("压缩包文件 (*.zst)"))[0]
             if not output_path:
                 return
-            pack_error(pass_fault,is_device_info,output_path)
+            from PySide6.QtWidgets import QMessageBox
+            dumps = [name for item in pass_fault for name in item[3]]
+            preview = f"导出 {len(pass_fault)} 条诊断，设备信息 {is_device_info}，原始转储 {dumps}。转储可能包含隐私信息。"
+            if QMessageBox.question(self,"确认导出",preview) == QMessageBox.Yes:
+                pack_error(pass_fault,is_device_info,output_path)
         
 
 

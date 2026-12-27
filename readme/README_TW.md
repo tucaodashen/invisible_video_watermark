@@ -95,13 +95,7 @@ uv run MainEntrance.py
 
 ### 首次執行
 
-應用程式啟動時會自動檢查：
-- 必要的 assets 資料夾是否存在
-- 連接埠 1165 和 9999 是否可用
-
-確保滿足這些條件後，應用程式將顯示啟動畫面並進入主介面。
-
-
+請保留應用程式旁的 assets 資料夾。PyAV 在程式內使用 FFmpeg 函式庫，無須另外下載或安裝 ffmpeg 和 ffprobe 指令。將媒體瀏覽器中的影片拖入佇列，設定後按 Ctrl+Enter 開始處理。
 
 ## 編譯並發布
 
@@ -127,32 +121,11 @@ cd make
 uv sync
 ```
 
-2. **編譯更新程式**   
-```bash
-uv run python -m nuitka --standalone --show-memory --output-filename="AobaUpdater" --main="./updater/aoba_updater.py" --windows-icon-from-ico="./make/aoba.ico" --company-name="PraySoftware" --product-name="AobaUpdater" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="SoftwareUpdater" --onefile --remove-output
-```
+2. **編譯主程式**
+在 Windows x64 執行 `make/compile.bat`，資源會複製至 `make/output/MainEntrance.dist/`。日誌由主程式直接寫入本機，不需另行編譯日誌伺服器。
 
-3. **編譯日誌記錄器**
-```bash
-uv run python -m nuitka --standalone --show-memory --output-filename="LogServer" --main="./LogServer/main.py" --company-name="PraySoftware" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="NetworkLogger" --onefile --remove-output --product-name="LogServer"
-```
-
-4.**編譯主程式**
-- 下載[Upx](https://github.com/upx/upx/releases)壓縮包並解壓到`make/upx/`目錄下
-```bash
-uv run python -m nuitka --standalone --show-memory --output-filename="IVW_Omicron" --main="./MainEntrance.py" --company-name="PraySoftware" --file-version="0.0.0.1" --product-version="0.0.0.1" --file-description="InvisivleWatermarkMaker" --remove-output --product-name="IVWNext" --output-dir="output" --report="compile_log" --windows-icon-from-ico="./make/pw.ico" --enable-plugins="pyside6","upx" --lto=yes --upx-binary="./make/upx/upx.exe"
-```
-5.**準備資源檔案**
-- 將`assets/`資料夾複製到`output/MainEntrance.dist/`目錄下
-- 將`preset/`資料夾複製到`output/MainEntrance.dist/`目錄下
-- 將`dumps/`資料夾複製到`output/MainEntrance.dist/`目錄下
-- 將`logs/`資料夾複製到`output/MainEntrance.dist/`目錄下
-- 將`download/`資料夾複製到`output/MainEntrance.dist/`目錄下
-- 將`AobaUpdater.exe`檔案複製到`output/MainEntrance.dist/`目錄下
-- 將`LogServer.exe`檔案複製到`output/MainEntrance.dist/`目錄下
-
-6.**打包發布**
-- 將`output/MainEntrance.dist/`目錄下的所有檔案壓縮為`IVWNext.zip`
+3. **打包發布**
+- 將`make/output/MainEntrance.dist/`目錄下的所有檔案壓縮為`IVWNext.zip`
 - 發布`IVWNext.zip`檔案
 
 ## 📖 使用指南
@@ -210,8 +183,6 @@ InvisibleVideoWatermarkNEXT/
 │   └── log_client.py     # 日志系统
 ├── assets/               # 资源文件
 ├── preset/               # 预设配置
-├── LogServer.exe          # 日志服务器
-├── AobaUpdater.exe          # 自动更新程序
 └── MainEntrance.py       # 程序入口
 ```
 
@@ -262,7 +233,6 @@ InvisibleVideoWatermarkNEXT/
 
 - **輸出**：不要設定太低的位元率，如果您不知道自己在調整什麼，請不要更動預設參數。
 
-- **FFmpeg**：如果自動下載的 FFmpeg 失敗，您可以自行下載並解壓縮到根目錄下，或者將 FFmpeg 和 FFprobe 路徑加入環境變數中。
 
 - **不要多開**：不要同時運行多個實例，否則會導致資源衝突。
 ## 📄 授權條款

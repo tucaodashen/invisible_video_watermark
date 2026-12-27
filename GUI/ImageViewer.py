@@ -1,3 +1,4 @@
+from modules.image_io import read_image
 import os
 import random
 import sys
@@ -85,9 +86,12 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
         self.worker_thread = None
         self.content = None
         self.setupUi(self)
-        self.files = files
+        self.files = list(files)
+        self.path_items = {}
         self.ControlFrame.setMaximumWidth(612)
-        self.frame.setMinimumHeight(200)
+        self.frame.setMinimumHeight(112)
+        self.resize(1020,712)
+        self.setWindowTitle(_("图片水印设置"))
         self.ProcessLog.hide()
         self.FileList.setColumnCount(2)
         self.FileList.setHorizontalHeaderLabels([_("文件名"), _("路径")])
@@ -110,6 +114,7 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
 
         # 添加数据
         self.add_files_to_table()
+        self.FileList.selectRow(0)
         self.set_text()
         self.add_bind()
         self.set_correct_choice_for_different_agori()
@@ -212,19 +217,17 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
 
     def generate_profile(self):
         self.watermark_method = None
-        if self.content is None:
-            if os.path.exists(self.lineEdit.text()):
-                self.content = cv2.imread(self.lineEdit.text())
-            else:
-                self.content = self.lineEdit.text()
-        if self.content is None:
-            raise ValueError(_("空内容错误 水印嵌入内容为空"))
+        value = self.lineEdit.text()
+        picture = self.radioButton_2.isChecked() or (self.radioButton.isChecked() and os.path.isfile(value))
+        self.content = read_image(value) if picture else value
+        if self.content is None or not value.strip():
+            raise ValueError(_("请检查水印内容"))
         if self.radioButton.isChecked():
             self.attachment_data = {
                 "img_password": auto_rand(self.lineEdit_2.text()),
                 "wm_password": auto_rand(self.lineEdit_3.text())
             }
-            if os.path.exists(self.lineEdit.text()):
+            if picture:
                 self.watermark_method = const.WatermarkAlgorithm.IMAGE_GUOFEI
             else:
                 self.watermark_method = const.WatermarkAlgorithm.TEXT_GOUFEI
@@ -268,80 +271,48 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
         self.output_method = self.comboBox_2.currentData()
 
     def select_image(self):
-        file_path = QFileDialog.getOpenFileName(self, "选择图片", "", "图片文件 (*.png *.jpg *.jpeg)")[0]
-        if file_path:
-            content = img = cv2.imdecode(np.fromfile(file_path, dtype=np.uint8), cv2.IMREAD_COLOR)
-            if content is not None:
-                self.content = content
-            else:
-                self.content = None
-                showFlyout(self,self.lineEdit,_("图片读取失败"),InfoBarIcon.ERROR,_("请检查图片路径是否正确"))
-            self.lineEdit.setText(file_path)
-
-
-
-
-
-
-
-
-
-
+        path, _filter = QFileDialog.getOpenFileName(self, "选择图片", "", "图片文件 (*.png *.jpg *.jpeg)")
+        if path:
+            self.lineEdit.setText(path)
 
     def select_new(self):
         selected_files = display_image_file_select_window()
         if selected_files:
-            for file in selected_files:
-                self.add_new_files_to_table(file)
-                self.files.append(file)
+            self.files.extend(selected_files)
+            self.append_rows(selected_files)
 
     def delete_select(self):
-        # 1. 获取所有选中单元格对应的行索引
-        # 使用 set 去重，防止一行中有多个单元格被选中导致重复计算
-        selected_indices = {item.row() for item in self.FileList.selectedItems()}
-
-        if not selected_indices:
-            #默认选择第一行
-            self.FileList.setCurrentCell(0, 0)
-            selected_indices = {item.row() for item in self.FileList.selectedItems()}
-
-
-        # 2. 关键：将行索引按从大到小排序
-        # 必须先删后面的行，这样前面行的索引才不会变
-        rows_to_delete = sorted(list(selected_indices), reverse=True)
-
-        for row in rows_to_delete:
-            # 3. 先删 UI 界面上的行
+        rows = {item.row() for item in self.FileList.selectedItems()}
+        for row in sorted(rows, reverse=True):
+            path = self.FileList.item(row, 1).text()
+            self.files.remove(path)
             self.FileList.removeRow(row)
+        self.path_items = {self.FileList.item(i, 1).text(): self.FileList.item(i, 1)
+                           for i in range(self.FileList.rowCount())}
 
-            # 4. 再删数据列表中的对应项
-            # 因为是倒序删除，所以这里的 row 依然对应 self.files 的正确位置
-            if 0 <= row < len(self.files):
-                del self.files[row]
-
-
-
-    def add_new_files_to_table(self,path):
-        filename = os.path.basename(path)
-        row_position = self.FileList.rowCount()
-        self.FileList.insertRow(row_position)
-        filename_item = QTableWidgetItem(filename)
-        filename_item.setToolTip(filename)  # 鼠标悬停显示完整文件名
-        self.FileList.setItem(row_position, 0, filename_item)
-        path_item = QTableWidgetItem(path)
-        path_item.setToolTip(path)  # 鼠标悬停显示完整路径
-        path_item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.FileList.setItem(row_position, 1, path_item)
+    def append_rows(self, paths):
+        table = self.FileList
+        sorting = table.isSortingEnabled()
+        table.setUpdatesEnabled(False)
+        table.setSortingEnabled(False)
+        try:
+            start = table.rowCount()
+            table.setRowCount(start + len(paths))
+            for row, path in enumerate(paths, start):
+                for col, value in enumerate((os.path.basename(path), path)):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    table.setItem(row, col, item)
+                self.path_items[path] = item
+        finally:
+            table.setSortingEnabled(sorting)
+            table.setUpdatesEnabled(True)
         self.adjust_column_widths()
-        self.FileList.resizeRowsToContents()
-
 
     def set_correct_image(self):
-        cur_image = self.FileList.currentRow()
-        if cur_image >= 0:
-            self.ImageView.setImage(self.files[cur_image])
-            print(self.files[cur_image])
-
+        entry = self.FileList.item(self.FileList.currentRow(), 1)
+        if entry:
+            self.ImageView.setImage(entry.text())
 
     def setupTableColumns(self):
         """设置表格列宽策略"""
@@ -365,31 +336,7 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
         self.FileList.verticalHeader().setDefaultSectionSize(30)
 
     def add_files_to_table(self):
-        """添加文件到表格"""
-        for file in self.files:
-            # 获取文件名
-            filename = os.path.basename(file)
-
-            # 添加行
-            row_position = self.FileList.rowCount()
-            self.FileList.insertRow(row_position)
-
-            # 设置文件名
-            filename_item = QTableWidgetItem(filename)
-            filename_item.setToolTip(filename)  # 鼠标悬停显示完整文件名
-            self.FileList.setItem(row_position, 0, filename_item)
-
-            # 设置路径
-            path_item = QTableWidgetItem(file)
-            path_item.setToolTip(file)  # 鼠标悬停显示完整路径
-            path_item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-            self.FileList.setItem(row_position, 1, path_item)
-
-        # 调整列宽
-        self.adjust_column_widths()
-
-        # 调整行高
-        self.FileList.resizeRowsToContents()
+        self.append_rows(self.files)
 
     def adjust_column_widths(self):
         """根据内容调整列宽"""
@@ -422,8 +369,11 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
 
     def run(self):
         self.ProcessLog.show()
-        self.generate_profile()
-        print(self.watermark_method,self.content,self.attachment_data)
+        try:
+            self.generate_profile()
+        except (ValueError, OSError) as exc:
+            showFlyout(self,self.lineEdit,_("配置无效"),InfoBarIcon.ERROR,str(exc))
+            return
         if self.worker_thread is not None and self.worker_thread.is_alive():
             return
         self.unit = ImageProcessUnit(
@@ -449,7 +399,7 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
         self.ProcessLog.append(log)
     def display_error_window(self,error_frame):
         if self.error_report_call_back:
-            ret = [error_frame['error_type']+":"+error_frame['error_message'],error_frame['stack_trace'],[os.path.basename(error_frame['core_dump'])]]
+            ret = [error_frame['error_type']+":"+error_frame['error_message'],error_frame['stack_trace'],([os.path.basename(error_frame['core_dump'])] if error_frame['core_dump'] else [])]
             self.error_report_call_back(ret)
 
     def after_process(self):
@@ -460,30 +410,10 @@ class ImageProcessWindow(QFrame, Ui_ImageProcessWindow):
         print("处理完成")
 
     def switch_correct_image(self, path):
-        # 1. 规范化路径以增强匹配的健壮性 (解决斜杠和大小写问题)
-        target_path = os.path.normpath(path).lower()
-
-        for i in range(self.FileList.rowCount()):
-            item = self.FileList.item(i, 1)
-            if not item:
-                continue
-
-            # 获取表格中的路径并规范化
-            current_path = os.path.normpath(item.text()).lower()
-
-            if current_path == target_path:
-                # 2. 选中单元格
-                # 注意：这一步会自动触发 currentItemChanged 信号，
-                # 进而自动调用 connected 的 self.set_correct_image()
-                self.FileList.setCurrentCell(i, 0)
-
-                # 3. 确保选中的行滚动到可视区域 (提升体验)
-                self.FileList.scrollToItem(item, QAbstractItemView.PositionAtCenter)
-
-                # 4. 删除手动调用的 self.set_correct_image()，避免重复执行
-                return
-
-        print(f"警告: 在列表中未找到路径 {path}")
+        item = self.path_items.get(path)
+        if item is not None:
+            self.FileList.setCurrentCell(item.row(), 0)
+            self.FileList.scrollToItem(item, QAbstractItemView.PositionAtCenter)
 
 
 def auto_rand(input_num : str):

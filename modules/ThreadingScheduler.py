@@ -2,9 +2,8 @@ import threading
 import queue
 import time
 from typing import List, Callable, Any, Optional
-from BasicSystem.log_client import setup_logger,get_logger
-setup_logger(default_tags="ThreadingScheduler", enable_udp=True, enable_console=True)
-logger = get_logger()
+from BasicSystem.log_client import get_logger
+logger = get_logger("ThreadingScheduler")
 
 class ThreadPoolManager:
     def __init__(self, max_workers: int = 5):

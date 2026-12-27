@@ -35,7 +35,8 @@ class WaterMarkCore:
             '最多可嵌入{}kb信息，多于水印的{}kb信息，溢出'.format(self.block_num / 1000, self.wm_size / 1000))
         # self.part_shape 是取整后的ca二维大小,用于嵌入时忽略右边和下面对不齐的细条部分。
         self.part_shape = self.ca_block_shape[:2] * self.block_shape
-        self.block_index = [(i, j) for i in range(self.ca_block_shape[0]) for j in range(self.ca_block_shape[1])]
+        if not self._can_batch():
+            self.block_index = [(i, j) for i in range(self.ca_block_shape[0]) for j in range(self.ca_block_shape[1])]
 
     def read_img_arr(self, img):
         # 处理透明图
@@ -103,6 +104,37 @@ class WaterMarkCore:
 
         return idct(np.dot(u, np.dot(np.diag(s), v)))
 
+    def _can_batch(self):
+        return not self.fast_mode and self.pool.mode == "common" and tuple(self.block_shape) == (4, 4)
+
+    def _batch_channel(self, channel, scores=None):
+        """Keep OpenCV DCT and legacy block order, bound temporary SVD storage."""
+        blocks = self.ca_block[channel]
+        cols = blocks.shape[1]
+        for start in range(0, self.block_num, 1024):
+            ids = np.arange(start, min(self.block_num, start + 1024))
+            rows, columns = divmod(ids, cols)
+            idx = self.idx_shuffle[start:start + len(ids)]
+            coeff = np.stack([dct(x) for x in blocks[rows, columns]]).reshape(-1, 16)
+            shuffled = np.take_along_axis(coeff, idx, axis=1).reshape(-1, 4, 4)
+            u, s, v = svd(shuffled)
+            if scores is not None:
+                # Compute the same SVD as the scalar path, including at quantization boundaries.
+                primary = s[:, 0] % self.d1 > self.d1 / 2
+                if self.d2:
+                    secondary = s[:, 1] % self.d2 > self.d2 / 2
+                    scores[ids] = (primary * 3 + secondary) / 4
+                else:
+                    scores[ids] = primary
+                continue
+            bits = self.wm_bit[ids % self.wm_size]
+            for col, step in enumerate((self.d1, self.d2)):
+                if step:
+                    s[:, col] = ((s[:, col] // step).astype(np.float64) + .25 + .5 * bits) * step
+            out = (u @ (s[:, :, None] * v)).reshape(-1, 16)
+            np.put_along_axis(coeff, idx, out, axis=1)
+            blocks[rows, columns] = [idct(x) for x in coeff.reshape(-1, 4, 4)]
+
     def embed(self):
         self.init_block_index()
 
@@ -112,12 +144,15 @@ class WaterMarkCore:
         self.idx_shuffle = random_strategy1(self.password_img, self.block_num,
                                             self.block_shape[0] * self.block_shape[1])
         for channel in range(3):
-            tmp = self.pool.map(self.block_add_wm,
-                                [(self.ca_block[channel][self.block_index[i]], self.idx_shuffle[i], i)
-                                 for i in range(self.block_num)])
+            if self._can_batch():
+                self._batch_channel(channel)
+            else:
+                tmp = self.pool.map(self.block_add_wm,
+                                    [(self.ca_block[channel][self.block_index[i]], self.idx_shuffle[i], i)
+                                     for i in range(self.block_num)])
 
-            for i in range(self.block_num):
-                self.ca_block[channel][self.block_index[i]] = tmp[i]
+                for i in range(self.block_num):
+                    self.ca_block[channel][self.block_index[i]] = tmp[i]
 
             # 4维分块变回2维
             self.ca_part[channel] = np.concatenate(np.concatenate(self.ca_block[channel], 1), 1)
@@ -175,6 +210,9 @@ class WaterMarkCore:
                                             block_shape=self.block_shape[0] * self.block_shape[1],  # 16
                                             )
         for channel in range(3):
+            if self._can_batch():
+                self._batch_channel(channel, wm_block_bit[channel])
+                continue
             wm_block_bit[channel, :] = self.pool.map(self.block_get_wm,
                                                      [(self.ca_block[channel][self.block_index[i]], self.idx_shuffle[i])
                                                       for i in range(self.block_num)])

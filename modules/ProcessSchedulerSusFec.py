@@ -8,9 +8,8 @@ from typing import List, Any, Set
 from multiprocessing import Manager
 import psutil
 import ctypes
-from BasicSystem.log_client import setup_logger,get_logger
-setup_logger(default_tags="ProcessSchedulerSusFec", enable_udp=True, enable_console=True)
-logger = get_logger()
+from BasicSystem.log_client import get_logger
+logger = get_logger("ProcessSchedulerSusFec")
 
 
 def _task_wrapper(obj, shared_pids):

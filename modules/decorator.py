@@ -1,8 +1,7 @@
 import time
 from functools import wraps
-from BasicSystem.log_client import setup_logger,get_logger
-setup_logger(default_tags="decorator", enable_udp=True, enable_console=True)
-logger = get_logger()
+from BasicSystem.log_client import get_logger
+logger = get_logger("decorator")
 
 
 def timer_decorator(func):
